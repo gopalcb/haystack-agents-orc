@@ -1,0 +1,217 @@
+from datetime import datetime
+import logging
+from pathlib import Path
+import queue
+import threading
+import uuid
+
+from flask import Response, stream_with_context
+from haystack import tracing
+from haystack.logging import configure_logging
+from haystack.tracing.logging_tracer import LoggingTracer
+
+LOG_PATH = Path("logs")
+LOG_LEVEL = logging.INFO
+LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
+DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+NOISY_LOGGERS = (
+    "httpx",
+    "httpcore",
+    "openai",
+    "urllib3",
+)
+
+MAX_HISTORY = 1000
+INTERVAL_SECONDS = 2.0
+
+
+def setup_logger(
+    name: str,
+    level: int = LOG_LEVEL,
+    log_path: Path = LOG_PATH,
+) -> tuple[logging.Logger, Path]:
+    """Configure and return a logger with console and per-run file handlers."""
+    logger = logging.getLogger(name)
+    logger.setLevel(level)
+    logger.propagate = False
+
+    logger.handlers.clear()
+
+    formatter = logging.Formatter(fmt=LOG_FORMAT, datefmt=DATE_FORMAT)
+
+    console_handler = logging.StreamHandler()
+    console_handler.setLevel(level)
+    console_handler.setFormatter(formatter)
+    logger.addHandler(console_handler)
+
+    log_path.mkdir(parents=True, exist_ok=True)
+    run_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    run_file = log_path / f"{name}_{run_id}.log"
+
+    file_handler = logging.FileHandler(filename=run_file, encoding="utf-8")
+    file_handler.setLevel(level)
+    file_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+
+    return logger, run_file
+
+
+def silence_noisy_loggers(
+    logger_names: tuple[str, ...] = NOISY_LOGGERS,
+    level: int = logging.WARNING,
+) -> None:
+    """Lower log verbosity on verbose HTTP/client libraries."""
+    for logger_name in logger_names:
+        logging.getLogger(logger_name).setLevel(level)
+
+
+def attach_haystack_logging(
+    app_logger: logging.Logger,
+    level: int = LOG_LEVEL,
+    enable_content_tracing: bool = True,
+    noisy_level: int = logging.WARNING,
+) -> logging.Logger:
+    """Route Haystack, pipeline, and tracer logs into app_logger's handlers."""
+    configure_logging(use_stdlib_logging=True, propagate=True)
+
+    haystack_logger = logging.getLogger("haystack")
+    haystack_logger.setLevel(level)
+    haystack_logger.propagate = False
+    haystack_logger.handlers.clear()
+
+    for handler in app_logger.handlers:
+        haystack_logger.addHandler(handler)
+
+    silence_noisy_loggers(level=noisy_level)
+
+    tracing.tracer.is_content_tracing_enabled = enable_content_tracing
+    tracing.enable_tracing(LoggingTracer(tags_color_enabled=False))
+
+    return haystack_logger
+
+
+class QueueLogHandler(logging.Handler):
+    """Pushes formatted log records into subscriber queues for live streaming."""
+
+    def __init__(self, max_history: int = MAX_HISTORY) -> None:
+        super().__init__()
+        self.history: list[str] = []
+        self.max_history = max_history
+        self.subscribers: list[queue.Queue[str]] = []
+        self._lock = threading.Lock()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        msg = self.format(record)
+
+        with self._lock:
+            self.history.append(msg)
+            if len(self.history) > self.max_history:
+                self.history.pop(0)
+
+            subscribers_snapshot = list(self.subscribers)
+
+        for q in subscribers_snapshot:
+            q.put_nowait(msg)
+
+    def subscribe(self) -> tuple[list[str], queue.Queue[str]]:
+        q: queue.Queue[str] = queue.Queue()
+        with self._lock:
+            snapshot = list(self.history)
+            self.subscribers.append(q)
+        return snapshot, q
+
+    def unsubscribe(self, q: queue.Queue[str]) -> None:
+        with self._lock:
+            if q in self.subscribers:
+                self.subscribers.remove(q)
+
+
+def attach_stream_handler(
+    logger: logging.Logger,
+    level: int = LOG_LEVEL,
+    max_history: int = MAX_HISTORY,
+) -> QueueLogHandler:
+    """Attach a QueueLogHandler to logger so SSE clients receive log lines."""
+    formatter = logging.Formatter(fmt=LOG_FORMAT, datefmt=DATE_FORMAT)
+
+    handler = QueueLogHandler(max_history=max_history)
+    handler.setLevel(level)
+    handler.setFormatter(formatter)
+    logger.addHandler(handler)
+
+    return handler
+
+
+# --- Integration with App Logger, Haystack, and SSE Stream ---
+logger, run_file = setup_logger(name="my_service")
+log_handler = attach_stream_handler(logger)
+attach_haystack_logging(logger, level=LOG_LEVEL, enable_content_tracing=True)
+
+_stop_event = threading.Event()
+_worker_thread: threading.Thread | None = None
+
+
+def _background_job(interval_seconds: float = INTERVAL_SECONDS) -> None:
+    """Simulated background task that writes logs on an interval."""
+    step = 1
+    while not _stop_event.is_set():
+        logger.info("Worker step %d written to %s", step, run_file.name)
+        if step % 3 == 0:
+            logger.warning("Checkpoint warning at step %d", step)
+
+        step += 1
+        if _stop_event.wait(interval_seconds):
+            break
+
+
+def start_background_job(interval_seconds: float = INTERVAL_SECONDS) -> None:
+    """Start the background worker thread if it is not already running."""
+    global _worker_thread
+    if _worker_thread and _worker_thread.is_alive():
+        return
+
+    _stop_event.clear()
+    _worker_thread = threading.Thread(
+        target=_background_job,
+        args=(interval_seconds,),
+        daemon=True,
+    )
+    _worker_thread.start()
+
+
+def stop_background_job() -> None:
+    """Signal the background worker thread to stop."""
+    _stop_event.set()
+
+
+def stream_logs() -> Response:
+    """Return a Flask SSE Response streaming historical and live log lines."""
+    history, q = log_handler.subscribe()
+
+    @stream_with_context
+    def event_stream():
+        try:
+            for line in history:
+                yield f"data: {line}\n\n"
+
+            while True:
+                try:
+                    line = q.get(timeout=1.0)
+                    yield f"data: {line}\n\n"
+                except queue.Empty:
+                    yield ": keep-alive\n\n"
+
+        except GeneratorExit:
+            pass
+        finally:
+            log_handler.unsubscribe(q)
+
+    return Response(
+        event_stream(),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
