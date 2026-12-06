@@ -25,12 +25,13 @@ class SQLiteAgentTest(unittest.TestCase):
             self.enterContext(patch.object(sqlite_agent, "DB_PATH", db_path))
             query = ToolCall(tool_name="run_query", arguments={"query": "SELECT 42 AS answer"}, id="query")
             self.generator.side_effect = [
-                {"replies": [ChatMessage.from_assistant(tool_calls=[query])]},
-                {"replies": [ChatMessage.from_assistant("The answer is 42.")]},
+                {"replies": [ChatMessage.from_assistant(tool_calls=[query], meta={"usage": {"total_tokens": 30}})]},
+                {"replies": [ChatMessage.from_assistant("The answer is 42.", meta={"usage": {"total_tokens": 42}})]},
                 {"replies": [ChatMessage.from_assistant("Still 42.")]},
             ]
 
             self.assertEqual(sqlite_agent.chat("Run the query."), "The answer is 42.")
+            self.assertEqual(sqlite_agent.context_tokens_used, 42)
             self.assertEqual(sqlite_agent.chat("What was the answer?"), "Still 42.")
 
         messages = self.generator.call_args.kwargs["messages"]
@@ -67,3 +68,30 @@ class SQLiteAgentTest(unittest.TestCase):
         self.assertEqual(len(messages), 2)
         self.assertTrue(messages[0].is_from("system"))
         self.assertEqual(messages[1].text, "Fresh message")
+
+    def test_slash_commands_are_local_and_clear_model_history(self) -> None:
+        self.generator.side_effect = [
+            {"replies": [ChatMessage.from_assistant("Earlier reply", meta={"usage": {"total_tokens": 129}})]},
+            {"replies": [ChatMessage.from_assistant("Fresh reply")]},
+        ]
+        commands = StringIO("/models\nEarlier message\n/context\n/logs\n/clear\n/context\nFresh message\nquit\n")
+        output = StringIO()
+
+        with (
+            patch("sys.stdin", commands),
+            patch("services.haystack_factory.get_model_context_window", return_value=262144),
+            patch.object(chat_cli, "console", Console(file=output, color_system=None)),
+            redirect_stdout(output),
+        ):
+            chat_cli.main()
+
+        text = output.getvalue()
+        self.assertIn(f"{sqlite_agent.MODEL_KEY} (active)", text)
+        self.assertIn("Qwen3.5-9B-4bit", text)
+        self.assertIn("Model limit: 262,144 tokens", text)
+        self.assertIn("Last model request: 129 tokens", text)
+        self.assertIn("Last model request: unavailable", text)
+        self.assertIn("SQLite chat started", text)
+        self.assertIn("Conversation cleared.", text)
+        self.assertEqual(self.generator.call_count, 2)
+        self.assertEqual([message.text for message in self.generator.call_args.kwargs["messages"][1:]], ["Fresh message"])

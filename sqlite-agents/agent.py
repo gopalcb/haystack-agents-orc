@@ -16,6 +16,7 @@ MODEL_KEY = "Qwen3.5-4B-MLX-4bit"
 CONTEXT_FILENAME = "sqlite-ops-instructions.md"
 
 chat_history: list[ChatMessage] = []
+context_tokens_used: int | None = None
 
 
 def run_query(query: Annotated[str, "Valid SQLite SQL query to execute."]) -> str:
@@ -36,8 +37,9 @@ def run_query(query: Annotated[str, "Valid SQLite SQL query to execute."]) -> st
 
 def reset_conversation() -> None:
     """Clear conversation history when the user asks to start a new conversation."""
-    global chat_history
+    global chat_history, context_tokens_used
     chat_history = []
+    context_tokens_used = None
 
 
 agent = create_agent(
@@ -51,6 +53,7 @@ pipeline = create_pipeline(components={"agent": agent}, connections=[])
 
 def chat(message: str) -> str:
     """Run a chat turn through the pipeline and keep its conversation history."""
+    global context_tokens_used
     history = chat_history
     messages = [*history, ChatMessage.from_user(message)]
     try:
@@ -66,6 +69,14 @@ def chat(message: str) -> str:
     # Keep a reset that happened during the turn. The Agent adds its system prompt on every run.
     if history is chat_history:
         history[:] = [message for message in result["messages"] if not message.is_from("system")]
+        last_reply = next((message for message in reversed(history) if message.is_from("assistant")), None)
+        usage = (last_reply.meta.get("usage") or {}) if last_reply else {}
+        total = usage.get("total_tokens")
+        prompt = usage.get("prompt_tokens")
+        completion = usage.get("completion_tokens")
+        if total is None and isinstance(prompt, int) and isinstance(completion, int):
+            total = prompt + completion
+        context_tokens_used = total
 
     if result.get("exit_reason") == "max_agent_steps":
         return "Agent stopped after reaching maximum retry attempts."

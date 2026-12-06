@@ -16,6 +16,7 @@ from prompt_toolkit.key_binding.key_processor import KeyPressEvent
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import HSplit, Layout, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
+from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.styles import Style
 from prompt_toolkit.widgets import Frame, TextArea
@@ -25,14 +26,46 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.text import Text
 
+COMMANDS = ("/models", "/context", "/clear", "/logs")
+COMMAND_HELP = "  ·  ".join(COMMANDS)
+RECENT_LOG_LIMIT = 20
 console = Console()
 
 
 def chat(message: str) -> str:
-    # Initialize the agent's logging after the terminal output is protected.
     from agent import chat as agent_chat
 
     return agent_chat(message)
+
+
+def run_command(command: str) -> Text:
+    """Handle a local slash command without sending it to the model."""
+    import agent as sqlite_agent
+    from services.haystack_factory import MODELS, get_model_context_window
+
+    if command == "/models":
+        models = (f"{name} (active)" if name == sqlite_agent.MODEL_KEY else name for name in MODELS)
+        return Text("Configured models\n" + "\n".join(models))
+
+    if command == "/context":
+        limit = get_model_context_window(sqlite_agent.MODEL_KEY)
+        used = sqlite_agent.context_tokens_used
+        window = f"{limit:,} tokens" if limit is not None else "unknown"
+        usage = f"{used:,} tokens" if used is not None else "unavailable"
+        return Text(f"Context window for {sqlite_agent.MODEL_KEY}\nModel limit: {window}\nLast model request: {usage}")
+
+    if command == "/clear":
+        sqlite_agent.reset_conversation()
+        return Text("Conversation cleared.")
+
+    if command == "/logs":
+        from services.logger import log_handler, run_file
+
+        recent = log_handler.recent(RECENT_LOG_LIMIT)
+        entries = "\n".join(recent) or "No log entries yet."
+        return Text(f"Recent logs\nFile: {run_file.resolve()}\n{entries}")
+
+    raise ValueError(f"Unknown command: {command}")
 
 
 def response_panel(response: str) -> Panel:
@@ -73,7 +106,7 @@ def run_interactive() -> None:
         return Point(x=0, y=line)
 
     async def reply(message: str) -> None:
-        nonlocal busy
+        nonlocal busy, visible_bottom
         try:
             response = await asyncio.to_thread(chat, message)
         except APIError as error:
@@ -83,6 +116,7 @@ def run_interactive() -> None:
         else:
             transcript.append(response_panel(response))
         finally:
+            visible_bottom = None
             busy = False
             app.invalidate()
 
@@ -92,6 +126,12 @@ def run_interactive() -> None:
         command = message.strip().lower()
         if command in {"exit", "quit"}:
             app.exit()
+        elif command in COMMANDS:
+            if command == "/clear":
+                transcript.clear()
+                render_transcript.cache_clear()
+            transcript.append(run_command(command))
+            visible_bottom = None
         elif command and not busy:
             transcript.append(
                 Panel(Text(message), title="You", title_align="left", border_style="green")
@@ -104,7 +144,7 @@ def run_interactive() -> None:
     def status() -> list[tuple[str, str]]:
         if busy:
             return [("class:thinking", " Agent is thinking…")]
-        return [("class:help", " Enter to send  ·  PgUp/PgDn to scroll  ·  Ctrl+C to exit")]
+        return [("class:help", f" {COMMAND_HELP}  ·  PgUp/PgDn to scroll  ·  Ctrl+C to exit")]
 
     input_box = TextArea(
         height=1,
@@ -120,7 +160,8 @@ def run_interactive() -> None:
             lambda: transcript_content()[0],
             get_cursor_position=transcript_cursor,
             show_cursor=False,
-        )
+        ),
+        dont_extend_height=True,
     )
 
     keys = KeyBindings()
@@ -151,6 +192,7 @@ def run_interactive() -> None:
                     Window(
                         FormattedTextControl(" AI Agent CLI"), height=1, style="class:header"
                     ),
+                    Window(height=Dimension(min=0, preferred=0)),
                     transcript_window,
                     Window(FormattedTextControl(status), height=1),
                     Frame(input_box, title="Your prompt", height=3),
@@ -182,8 +224,7 @@ def run_inline() -> None:
     console.clear()
     console.print(
         Panel.fit(
-            "[bold cyan]AI Agent CLI[/bold cyan]\n[dim]Type 'exit' or 'quit' to"
-            " end the session.[/dim]",
+            f"[bold cyan]AI Agent CLI[/bold cyan]\n[dim]{COMMAND_HELP}  ·  quit[/dim]",
             border_style="cyan",
         )
     )
@@ -199,6 +240,11 @@ def run_inline() -> None:
             break
         if not command:
             continue
+        if command in COMMANDS:
+            if command == "/clear" and console.is_terminal:
+                console.clear()
+            console.print(run_command(command))
+            continue
 
         try:
             with console.status(
@@ -212,6 +258,11 @@ def run_inline() -> None:
 
 
 def main() -> None:
+    from agent import MODEL_KEY
+    from services.logger import attach_haystack_logging, logger
+
+    haystack_logger = attach_haystack_logging(logger, enable_content_tracing=False, include_console=False)
+    haystack_logger.info("SQLite chat started with %s", MODEL_KEY)
     if sys.stdin.isatty() and sys.stdout.isatty() and not console.is_dumb_terminal:
         run_interactive()
     else:

@@ -57,6 +57,24 @@ def load_system_context(context_filenames: list[str]) -> str:
     return "\n\n---\n\n".join(section for section in sections if section)
 
 
+def get_model_context_window(model_key: str) -> int | None:
+    """Read the context limit from the local model configuration."""
+    config_path = Path(MODELS[model_key]["DIR"]) / model_key / "config.json"
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+    if isinstance(config, dict):
+        for section in (config.get("text_config"), config):
+            if isinstance(section, dict):
+                limit = section.get("max_position_embeddings")
+                if type(limit) is int and limit > 0:
+                    return limit
+
+    return None
+
+
 def serialize_result(result: dict[str, Any]) -> str:
     serializable: dict[str, Any] = {}
 

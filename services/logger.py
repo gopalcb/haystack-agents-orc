@@ -7,7 +7,6 @@ import uuid
 
 from flask import Response, stream_with_context
 from haystack import tracing
-from haystack.logging import configure_logging
 from haystack.tracing.logging_tracer import LoggingTracer
 
 LOG_PATH = Path("logs")
@@ -71,22 +70,25 @@ def attach_haystack_logging(
     level: int = LOG_LEVEL,
     enable_content_tracing: bool = True,
     noisy_level: int = logging.WARNING,
+    *,
+    include_console: bool = True,
 ) -> logging.Logger:
     """Route Haystack, pipeline, and tracer logs into app_logger's handlers."""
-    configure_logging(use_stdlib_logging=True, propagate=True)
-
     haystack_logger = logging.getLogger("haystack")
     haystack_logger.setLevel(level)
     haystack_logger.propagate = False
     haystack_logger.handlers.clear()
 
     for handler in app_logger.handlers:
+        is_console = isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler)
+        if is_console and not include_console:
+            continue
         haystack_logger.addHandler(handler)
 
     silence_noisy_loggers(level=noisy_level)
 
     tracing.tracer.is_content_tracing_enabled = enable_content_tracing
-    tracing.enable_tracing(LoggingTracer(tags_color_enabled=False))
+    tracing.enable_tracing(LoggingTracer())
 
     return haystack_logger
 
@@ -120,6 +122,11 @@ class QueueLogHandler(logging.Handler):
             snapshot = list(self.history)
             self.subscribers.append(q)
         return snapshot, q
+
+    def recent(self, limit: int) -> list[str]:
+        """Return up to limit recent entries without subscribing to future logs."""
+        with self._lock:
+            return self.history[-limit:] if limit > 0 else []
 
     def unsubscribe(self, q: queue.Queue[str]) -> None:
         with self._lock:
