@@ -9,6 +9,8 @@ from flask import Response, stream_with_context
 from haystack import tracing
 from haystack.tracing.logging_tracer import LoggingTracer
 
+from .chat_activity import ActivityTracer
+
 LOG_PATH = Path(__file__).resolve().parents[1] / "logs"
 LOG_LEVEL = logging.INFO
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
@@ -93,7 +95,7 @@ def attach_haystack_logging(
     silence_noisy_loggers(level=noisy_level)
 
     tracing.tracer.is_content_tracing_enabled = enable_content_tracing
-    tracing.enable_tracing(tracer if tracer is not None else LoggingTracer())
+    tracing.enable_tracing(tracer if tracer is not None else ActivityTracer())
 
     return haystack_logger
 

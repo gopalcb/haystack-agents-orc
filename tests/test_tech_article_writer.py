@@ -54,6 +54,7 @@ class ArticleWriterTest(unittest.TestCase):
         with (
             TemporaryDirectory() as directory,
             patch.object(writer, "ARTICLES_DIR", Path(directory)),
+            patch.object(haystack_factory, "load_config", return_value=None),
             patch.dict(sys.modules, {"haystack_integrations.components.websearch.ddgs": None}),
             patch.object(search_agent.requests, "post", return_value=search_page) as search,
             patch.object(crawler, "getaddrinfo", return_value=[
@@ -138,6 +139,38 @@ class ArticleWriterTest(unittest.TestCase):
         self.assertEqual(model.run.call_args.kwargs["generation_kwargs"]["extra_body"], {
             "chat_template_kwargs": {"enable_thinking": False}
         })
+
+    def test_search_continues_on_stack_overflow_after_duckduckgo_challenge(self) -> None:
+        challenge = Response()
+        challenge.status_code = 202
+        challenge._content = b'<form id="challenge-form"></form>'
+        challenge._content_consumed = True
+        results = Response()
+        results.status_code = 200
+        url = "https://stackoverflow.com/questions/59160447/how-do-i-make-my-highly-skewed-join-complete-in-spark-sql"
+        results._content = json.dumps({"items": [{
+            "link": url, "title": "Highly skewed joins in Spark SQL", "tags": ["apache-spark"]
+        }]}).encode()
+        results._content_consumed = True
+        with (
+            patch.dict(sys.modules, {"haystack_integrations.components.websearch.ddgs": None}),
+            patch.object(search_agent.requests, "post", return_value=challenge),
+            patch.object(search_agent.requests, "get", return_value=results) as stack_search,
+            self.assertLogs(search_agent.logger, level="WARNING") as logs,
+        ):
+            candidates = search_agent.search_candidates("PySpark salting")
+
+        self.assertEqual([candidate["url"] for candidate in candidates], [url])
+        self.assertIn("Using Stack Overflow search", logs.output[0])
+        self.assertEqual(stack_search.call_args.args[0], search_agent.STACK_EXCHANGE_SEARCH)
+        self.assertEqual(stack_search.call_args.kwargs["params"]["q"], "PySpark salting")
+
+    def test_supplied_sources_skip_search(self) -> None:
+        url = "https://spark.apache.org/docs/latest/sql-performance-tuning.html"
+        with patch.object(search_agent, "create_registered_agent") as build:
+            self.assertEqual(search_agent.find_reference_urls(f"Use <{url}> and ({url})."), [url])
+
+        build.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 import errno
 import http.client
+import json
 import logging
 import socket
 import subprocess
@@ -41,6 +42,44 @@ def ensure_model_server(model: str | Path, output: TextIO | None = None) -> None
             raise
 
         logger.info("Reusing the MLX server that became ready at %s", BASE_URL)
+
+
+def activate_model(model: str, output: TextIO | None = None) -> None:
+    """Start or switch the managed server, or verify the model on an external server."""
+    target = (MODELS_DIR / model).resolve()
+    with _lock:
+        previous_process = _process
+        if _process is not None and _process.poll() is None and _model != target:
+            run_model(model, terminate_existing=True, output=output)
+        else:
+            ensure_model_server(model, output=output)
+
+        # Health only checks the generator thread. Inference confirms the weights are ready.
+        connection = http.client.HTTPConnection(HOST, PORT, timeout=STARTUP_TIMEOUT)
+        try:
+            connection.request(
+                "POST", "/v1/chat/completions",
+                json.dumps({"model": str(MODELS_DIR / model), "messages": [{"role": "user", "content": "Hi"}],
+                            "max_tokens": 1}),
+                {"Content-Type": "application/json"}
+            )
+            response = connection.getresponse()
+            if response.status != 200:
+                raise RuntimeError(f"The server at {BASE_URL} could not load {model} (HTTP {response.status}).")
+
+            result = json.loads(response.read())
+            if result.get("model") != str(MODELS_DIR / model) or not result.get("choices"):
+                raise RuntimeError(f"The server at {BASE_URL} did not confirm that it can serve {model}.")
+
+        except (OSError, RuntimeError, ValueError, http.client.HTTPException):
+            logger.debug("MLX readiness probe failed for %s", model)
+            if _process is not previous_process:
+                stop_model()
+
+            raise
+
+        finally:
+            connection.close()
 
 
 def run_model(

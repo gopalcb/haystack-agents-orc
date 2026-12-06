@@ -1,4 +1,5 @@
 from asyncio import to_thread
+from contextvars import ContextVar
 from importlib import import_module
 import json
 import logging
@@ -23,24 +24,10 @@ from tools.sqlite_tool import run_query
 
 from .chat_activity import publish_model_prompt
 from .local_model_runner import BASE_URL, MODELS_DIR
+from .model_settings import ModelConfig, load_config
 
 logger = logging.getLogger(f"haystack.{__name__}")
 
-
-MODELS = {
-    "Qwen3.5-9B-4bit": {
-        "API_KEY": "mlx",
-        "DIR": str(MODELS_DIR),
-        "API_BASE_URL": BASE_URL,
-        "TOOL_CHOICE": "auto",
-    },
-    "Qwen3.5-4B-MLX-4bit": {
-        "API_KEY": "mlx",
-        "DIR": str(MODELS_DIR),
-        "API_BASE_URL": BASE_URL,
-        "TOOL_CHOICE": "auto",
-    },
-}
 
 TOOL_CHOICE = "auto"
 TIMEOUT = 60.0
@@ -48,6 +35,7 @@ TIMEOUT = 60.0
 DEFAULT_MAX_STEPS = 15
 DEFAULT_TCL = 1
 DEFAULT_MODEL_KEY = "Qwen3.5-4B-MLX-4bit"
+active_model: ContextVar[tuple[str, str] | None] = ContextVar("active_model", default=None)
 
 AGENTS_PATH = Path(__file__).resolve().parents[1] / "agents"
 
@@ -110,8 +98,12 @@ def load_system_context(context_filenames: list[str], agent_id: str) -> str:
 
 
 def get_model_context_window(model_key: str) -> int | None:
-    """Read the context limit from the local model configuration."""
-    config_path = Path(MODELS[model_key]["DIR"]) / model_key / "config.json"
+    """Read the configured server limit or the local model metadata."""
+    config = load_config()
+    if config is not None and config.runner.context_window is not None:
+        return config.runner.context_window
+
+    config_path = MODELS_DIR / model_key / "config.json"
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -146,18 +138,36 @@ def serialize_result(result: dict[str, Any]) -> str:
     return json.dumps(serializable, default=str)
 
 
+def model_generation(reasoning: str) -> dict:
+    if reasoning in {"On", "Off"}:
+        return {"extra_body": {"chat_template_kwargs": {"enable_thinking": reasoning == "On"}}}
+
+    return {}
+
+
+def model_endpoint(model_key: str, config: ModelConfig | None) -> tuple[str, str]:
+    if config is not None:
+        return config.api_model, config.runner.api_base_url
+
+    return str(MODELS_DIR / model_key), BASE_URL
+
+
 def build_chat_generator(model_key: str, generation_kwargs: dict = None) -> OpenAIChatGenerator:
-    cfg = MODELS[model_key]
+    config = load_config()
+    selection = active_model.get()
+    if selection is None and config is not None:
+        selection = (config.model, config.reasoning)
 
-    if generation_kwargs is None:
-        generation_kwargs = {
-            "tool_choice": cfg["TOOL_CHOICE"]
-        }
+    generation_kwargs = dict(generation_kwargs if generation_kwargs is not None else {"tool_choice": TOOL_CHOICE})
+    if selection is not None:
+        model_key, reasoning = selection
+        generation_kwargs.update(model_generation(reasoning))
 
+    api_model, base_url = model_endpoint(model_key, config)
     chat_generator = OpenAIChatGenerator(
-        model=f"{cfg['DIR']}/{model_key}",
-        api_base_url=cfg["API_BASE_URL"],
-        api_key=Secret.from_token(cfg["API_KEY"]),
+        model=api_model,
+        api_base_url=base_url,
+        api_key=Secret.from_token("mlx"),
         generation_kwargs=generation_kwargs,
         timeout=TIMEOUT
     )
@@ -201,13 +211,6 @@ def create_agent(
     agent_id: str = "router-agent",
     error_agent: str | None = None
 ) -> Agent:
-    cfg = MODELS[model_key]
-
-    if gen_kwargs is None:
-        gen_kwargs = {
-            "tool_choice": cfg["TOOL_CHOICE"]
-        }
-
     after_tool: list[Hook] = [log_tool_failures]
     state_schema = None
     if error_agent is not None:
@@ -215,12 +218,7 @@ def create_agent(
         state_schema = {"diagnosis_attempted": {"type": bool}}
 
     agent = Agent(
-        chat_generator=OpenAIChatGenerator(
-            model=f"{cfg['DIR']}/{model_key}",
-            api_base_url=cfg["API_BASE_URL"],
-            api_key=Secret.from_token(cfg["API_KEY"]),
-            generation_kwargs=gen_kwargs,
-        ),
+        chat_generator=build_chat_generator(model_key, gen_kwargs),
         tools=tool_list,
         system_prompt=load_system_context(context_filenames, agent_id),
         state_schema=state_schema,

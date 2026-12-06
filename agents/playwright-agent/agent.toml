@@ -1,0 +1,2 @@
+description = "Open a URL in Chrome, save the full page HTML and screenshot, and describe the screenshot."
+workflow = true

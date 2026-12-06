@@ -38,6 +38,8 @@ from rich.text import Text
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from model_config import ModelPicker, activate_config, configure_inline, discover_models
+from remote_model_runner import ensure_remote_models
 from stream_logs import (
     ActivityTimeline,
     LOG_PANE_HISTORY_LIMIT,
@@ -49,6 +51,7 @@ from stream_logs import (
     start_log_stream,
 )
 from services.chat_activity import ActivityEvent, ActivityTracer, observe_activity
+from services.model_settings import LOCAL_RUNNER, ModelConfig, ModelRunner, load_config
 from tools.sqlite_tool import get_latest_username
 
 if TYPE_CHECKING:
@@ -61,6 +64,7 @@ LOG_DIVIDER_WIDTH = 1
 WORKING_TEXT = "working..."
 console = Console()
 logger = logging.getLogger("haystack.chat_cli")
+model_picker = ModelPicker()
 
 
 @lru_cache(maxsize=1)
@@ -72,28 +76,42 @@ def get_router_agent() -> ModuleType:
 def get_session() -> "ChatSessionFunctions":
     from services.chat_session import create_chat_session
 
-    return create_chat_session(get_router_agent().pipeline)
+    return create_chat_session(get_router_agent().pipeline, persist=True)
 
 
 def chat(message: str) -> str:
+    from services.haystack_factory import TOOL_CHOICE, active_model, model_endpoint, model_generation
+
     chat_turn, _, _ = get_session()
+    selection = model_picker.selection or (get_router_agent().MODEL_KEY, "Default")
+    generator = get_router_agent().pipeline.get_component("agent").chat_generator
+    api_model, base_url = model_endpoint(selection[0], model_picker.config)
+    generator.model = api_model
+    if generator.api_base_url != base_url:
+        generator.api_base_url = base_url
+        for client in (generator.client, generator.async_client):
+            if client is not None:
+                client.base_url = base_url
 
-    return chat_turn(message)
+    generator.generation_kwargs = {"tool_choice": TOOL_CHOICE, **model_generation(selection[1])}
+
+    token = active_model.set(selection)
+    try:
+        return chat_turn(message)
+
+    finally:
+        active_model.reset(token)
 
 
-def run_command(command: str) -> Text:
+def run_command(command: str) -> Text | Panel:
     """Handle a local slash command without sending it to the model."""
-    from services.haystack_factory import MODELS, get_model_context_window
+    from services.haystack_factory import get_model_context_window
 
-    model_key = get_router_agent().MODEL_KEY
+    model_key = model_picker.selection[0] if model_picker.selection else get_router_agent().MODEL_KEY
     logger.debug("Running terminal command %s", command)
 
     if command == "/models":
-        models = []
-        for name in MODELS:
-            models.append(f"{name} (active)" if name == model_key else name)
-
-        return Text("Configured models\n" + "\n".join(models))
+        return model_picker.open(model_key, interactive=False)
 
     if command == "/context":
         limit = get_model_context_window(model_key)
@@ -127,27 +145,35 @@ def response_panel(response: str) -> Panel:
 
 
 def chat_response(message: str) -> Panel | Text:
-    """Connect to MLX and render the result for either terminal mode."""
-    from services.local_model_runner import BASE_URL, ensure_model_server
+    """Connect to the active runner and render the result for either terminal mode."""
+    from services.local_model_runner import ensure_model_server
     from services.logger import run_file
 
-    model_key = get_router_agent().MODEL_KEY
+    model_key = model_picker.selection[0] if model_picker.selection else get_router_agent().MODEL_KEY
+    config = model_picker.config
+    runner = config.runner if config else LOCAL_RUNNER
+    base_url = runner.api_base_url
     try:
-        with run_file.open("a", encoding="utf-8") as output:
-            ensure_model_server(model_key, output=output)
+        if config and runner.backend == "llama.cpp":
+            if config.api_model not in ensure_remote_models(runner):
+                raise RuntimeError(f"{model_key} is no longer available. Select a model with /models.")
 
-    except (OSError, RuntimeError) as error:
-        logger.exception("MLX startup failed for %s at %s: %s", model_key, BASE_URL, error)
+        else:
+            with run_file.open("a", encoding="utf-8") as output:
+                ensure_model_server(model_key, output=output)
 
-        return Text(f"Could not start {model_key} at {BASE_URL}. {error}\nSee /logs for details.", style="red")
+    except Exception as error:
+        logger.exception("Model runner preflight failed for %s on %s", model_key, runner.name)
+
+        return Text(f"Could not reach {model_key} at {base_url}. {error}\nSee /logs for details.", style="red")
 
     try:
         response = chat(message)
 
     except APIConnectionError as error:
-        logger.exception("Model request to %s failed", BASE_URL)
+        logger.exception("Model request to %s failed", base_url)
 
-        return Text(f"Model request to {BASE_URL} failed. {error}\nSee /logs for details.", style="red")
+        return Text(f"Model request to {base_url} failed. {error}\nSee /logs for details.", style="red")
 
     except APIError as error:
         logger.exception("Model request failed")
@@ -163,6 +189,7 @@ def chat_response(message: str) -> Panel | Text:
 
 
 def run_interactive() -> None:
+    from services.haystack_factory import get_model_context_window
     from services.logger import run_file
 
     transcript: list[Panel | Rule | Text] = []
@@ -233,6 +260,7 @@ def run_interactive() -> None:
         activity.start()
         started = monotonic()
         failed = True
+
         try:
             with observe_activity(partial(dispatch_activity, loop)):
                 result = await asyncio.to_thread(chat_response, message)
@@ -246,7 +274,8 @@ def run_interactive() -> None:
 
         finally:
             read_updates()
-            activity.finish(monotonic() - started, failed)
+            model_key = model_picker.selection[0] if model_picker.selection else get_router_agent().MODEL_KEY
+            activity.finish(monotonic() - started, failed, get_model_context_window(model_key))
             logger.info(TURN_END_MESSAGE)
             animation.cancel()
             visible_bottom = None
@@ -285,6 +314,17 @@ def run_interactive() -> None:
             select_log_mode("Activity" if log_mode == "Raw logs" else "Raw logs")
         elif command == "/prompt":
             select_log_mode("Activity" if log_mode == "Model prompt" else "Model prompt")
+        elif command == "/models":
+            if not busy:
+                config = model_picker.config
+                if config and config.runner.ssh_target:
+                    transcript.append(model_picker.open(config.model, interactive=False))
+                    start_runner_selection(config.runner)
+                else:
+                    panel = model_picker.open(config.model) if config else model_picker.open_runners()
+                    transcript.append(panel)
+
+                visible_bottom = None
         elif command in COMMANDS:
             if command == "/clear":
                 transcript.clear()
@@ -296,6 +336,11 @@ def run_interactive() -> None:
             transcript.append(run_command(command))
             visible_bottom = None
         elif command and not busy:
+            if model_picker.config is None:
+                transcript.append(model_picker.open_runners())
+                visible_bottom = None
+                return False
+
             username = get_latest_username() or "You"
             transcript.append(Rule(style="dim cyan"))
             transcript.append(
@@ -320,7 +365,7 @@ def run_interactive() -> None:
         prompt=" › ",
         history=InMemoryHistory(),
         accept_handler=submit,
-        read_only=Condition(lambda: busy),
+        read_only=Condition(lambda: busy or model_picker.visible),
     )
     transcript_window = Window(
         FormattedTextControl(
@@ -332,6 +377,73 @@ def run_interactive() -> None:
     )
 
     keys = KeyBindings()
+
+    def update_model_panel(panel: Panel | None) -> None:
+        nonlocal visible_bottom
+        transcript.pop()
+        if panel is not None:
+            transcript.append(panel)
+
+        render_transcript.cache_clear()
+        visible_bottom = None
+        app.invalidate()
+
+    async def activate_selection(selection: tuple[str, str]) -> None:
+        nonlocal busy
+        model, reasoning = selection
+        config = ModelConfig(model_picker.runner, model, reasoning, model_picker.models)
+        try:
+            config = await asyncio.to_thread(activate_config, config)
+
+        except Exception as error:
+            logger.exception("Could not activate %s on %s", model, config.runner.name)
+            update_model_panel(Panel(Text(f"{model}\n{error}\nUse /models to retry."),
+                                     title="Model setup failed", border_style="red"))
+
+        else:
+            model_picker.apply_config(config)
+            text = Text(f"{model} · {config.runner.name}\n{config.runner.api_base_url}\nReasoning: {reasoning}")
+            update_model_panel(Panel(text, title="Model ready", title_align="left", border_style="cyan"))
+
+        finally:
+            busy = False
+            app.invalidate()
+
+    def start_model_selection(selection: tuple[str, str]) -> None:
+        nonlocal busy
+        busy = True
+        update_model_panel(Panel(Text(selection[0]), title="Starting model", border_style="cyan"))
+        app.create_background_task(activate_selection(selection))
+
+    async def load_runner(runner: ModelRunner) -> None:
+        nonlocal busy
+        try:
+            models = await asyncio.to_thread(discover_models, runner)
+            if not models:
+                raise RuntimeError(f"No models found on {runner.name}")
+
+        except Exception as error:
+            logger.exception("Could not discover models on %s", runner.name)
+            update_model_panel(Panel(Text(str(error)), title=f"{runner.name} connection failed", border_style="red"))
+            transcript.append(model_picker.open_runners())
+
+        else:
+            config = model_picker.config
+            active = config.model if config and config.runner == runner and config.model in models else ""
+            update_model_panel(model_picker.open(active, runner=runner, models=models))
+
+        finally:
+            busy = False
+            app.invalidate()
+
+    def start_runner_selection(runner: ModelRunner) -> None:
+        nonlocal busy
+        busy = True
+        location = runner.ssh_target or runner.api_base_url
+        update_model_panel(Panel(Text(location), title=f"Finding models on {runner.name}", border_style="cyan"))
+        app.create_background_task(load_runner(runner))
+
+    model_picker.bind(keys, update_model_panel, start_model_selection, start_runner_selection)
 
     @keys.add("c-d", filter=Condition(lambda: not input_box.text))
     @keys.add("c-c")
@@ -414,12 +526,36 @@ def run_interactive() -> None:
     def start_log_follow() -> None:
         app.create_background_task(follow_log_panel(read_updates, app.invalidate))
 
+    if model_picker.config is None:
+        transcript.append(model_picker.open_runners())
+
     with open_log_tail(run_file, collect_logs) as read_updates, patch_stdout():
         try:
             app.run(pre_run=start_log_follow)
 
         except (EOFError, KeyboardInterrupt):
             logger.debug("Full-screen terminal input ended")
+
+
+def setup_inline(configure_runner: bool = False) -> None:
+    try:
+        config = configure_inline(console, model_picker, configure_runner)
+        if config is None:
+            return
+
+        with console.status(f"Starting {config.model} on {config.runner.name}…"):
+            config = activate_config(config)
+
+    except (EOFError, KeyboardInterrupt):
+        return
+
+    except Exception as error:
+        logger.exception("Inline model setup failed")
+        console.print(Text(f"Model setup failed: {error}\nUse /models to retry.", style="red"))
+
+    else:
+        model_picker.apply_config(config)
+        console.print(Text(f"Model ready: {config.model} · {config.runner.api_base_url}", style="green"))
 
 
 def run_inline() -> None:
@@ -432,6 +568,10 @@ def run_inline() -> None:
             border_style="cyan",
         )
     )
+
+    use_setup = sys.stdin.isatty()
+    if use_setup and model_picker.config is None:
+        setup_inline(configure_runner=True)
 
     stop_logs = None
     activity = ActivityTimeline()
@@ -467,6 +607,10 @@ def run_inline() -> None:
                 console.print(Text("\n").join(activity.prompt_records()))
                 continue
 
+            if command == "/models" and use_setup:
+                setup_inline(configure_runner=model_picker.config is None)
+                continue
+
             if command in COMMANDS:
                 if command == "/clear":
                     activity.clear_prompt()
@@ -476,10 +620,13 @@ def run_inline() -> None:
                 console.print(run_command(command))
                 continue
 
-            with (
-                console.status(f"[bold cyan]{WORKING_TEXT}[/bold cyan]", spinner="dots"),
-                observe_activity(activity.record)
-            ):
+            if use_setup and model_picker.config is None:
+                console.print(Text("Run /models to configure a model runner first.", style="yellow"))
+                continue
+
+            status = console.status(f"[bold cyan]{WORKING_TEXT}[/bold cyan]", spinner="dots")
+
+            with status, observe_activity(activity.record):
                 response = chat_response(user_input)
 
             console.print(response)
@@ -505,8 +652,11 @@ def main() -> None:
         haystack_logger.addHandler(inline_errors)
 
     try:
-        model_key = get_router_agent().MODEL_KEY
-        haystack_logger.info("Router chat started with %s", model_key)
+        config = load_config()
+        if config is not None:
+            model_picker.apply_config(config)
+
+        haystack_logger.info("Router chat started")
         if interactive:
             run_interactive()
         else:
@@ -517,11 +667,11 @@ def main() -> None:
         raise
 
     finally:
+        stop_model()
         if inline_errors is not None:
             haystack_logger.removeHandler(inline_errors)
             inline_errors.close()
 
-        stop_model()
         haystack_logger.info("Terminal chat closed")
 
     console.print("[yellow]Goodbye![/yellow]")

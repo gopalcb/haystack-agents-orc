@@ -1,10 +1,11 @@
 from collections import deque
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from importlib import import_module
 from io import StringIO
 import json
 from pathlib import Path
 from queue import Queue
+import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -13,12 +14,14 @@ from unittest.mock import patch
 from haystack import component, tracing
 from haystack.dataclasses import ChatMessage, ToolCall
 from prompt_toolkit.formatted_text import fragment_list_to_text
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.keys import Keys
 from rich.console import Console
 from rich.panel import Panel
 
-from services.chat_activity import ActivityEvent, ActivityTracer, observe_activity
+from services.chat_activity import ActivityEvent, ActivityTracer, ModelUsage, observe_activity
 from services.chat_session import create_chat_session
-from services import haystack_factory, local_model_runner
+from services import haystack_factory, local_model_runner, model_settings, sqlite_database
 from tools import sqlite_tool
 
 
@@ -111,6 +114,10 @@ class SQLiteAgentTest(unittest.TestCase):
 
 class RouterAgentTest(unittest.TestCase):
     def setUp(self) -> None:
+        archive_directory = self.enterContext(TemporaryDirectory())
+        self.archive_path = Path(archive_directory) / "multi_agent_system.db"
+        self.enterContext(patch.object(model_settings, "CONFIG_PATH", Path(archive_directory) / "model-config.json"))
+        self.enterContext(patch.object(sqlite_database, "DB_PATH", self.archive_path))
         _, reset, _ = chat_cli.get_session()
         reset()
         self.addCleanup(reset)
@@ -124,9 +131,36 @@ class RouterAgentTest(unittest.TestCase):
             tools = haystack_factory.load_registered_agent_tools()
 
         self.assertCountEqual(
-            [tool.name for tool in tools], ["reset_conversation", "sqlite_agent", "github_agent", "tech_article_writer_agent"]
+            [tool.name for tool in tools],
+            ["reset_conversation", "playwright_agent", "sqlite_agent", "github_agent", "tech_article_writer_agent"]
         )
         load_context.assert_not_called()
+
+    def test_cli_routes_browser_tasks_with_the_original_url(self) -> None:
+        url = "https://www.example.com/search?q=pyspark+salting&filter=one%26two"
+        prompt = f"Capture {url}, then describe the screenshot"
+        delegate = ToolCall(tool_name="playwright_agent", arguments={"messages": [
+            {"role": "user", "content": "Capture https://www.example.com/search"}
+        ]}, id="browse")
+        self.generator.return_value = {"replies": [ChatMessage.from_assistant(tool_calls=[delegate])]}
+        browser = import_module("agents.playwright-agent.agent")
+        with patch.object(browser, "run_browser", return_value=("Captured result page", True)) as browse:
+            self.assertEqual(chat_cli.chat(prompt), "Captured result page")
+
+        browse.assert_called_once_with(url)
+        self.generator.assert_called_once()
+
+    def test_cli_opens_google_without_a_url(self) -> None:
+        prompt = "Open Chrome"
+        delegate = ToolCall(tool_name="playwright_agent", arguments={"messages": [
+            {"role": "user", "content": prompt}
+        ]}, id="browse")
+        self.generator.return_value = {"replies": [ChatMessage.from_assistant(tool_calls=[delegate])]}
+        browser = import_module("agents.playwright-agent.agent")
+        with patch.object(browser, "run_browser", return_value=("Captured Google homepage", True)) as browse:
+            self.assertEqual(chat_cli.chat(prompt), "Captured Google homepage")
+
+        browse.assert_called_once_with("https://www.google.com/")
 
     def test_cli_delegates_database_requests_to_the_registered_agent(self) -> None:
         prompt = "Execute SELECT 42 AS answer"
@@ -138,8 +172,8 @@ class RouterAgentTest(unittest.TestCase):
         )
         query = ToolCall(tool_name="run_query", arguments={"query": "SELECT 42 AS answer"}, id="query")
         self.generator.side_effect = [
-            {"replies": [ChatMessage.from_assistant(tool_calls=[delegate])]},
-            {"replies": [ChatMessage.from_assistant("The answer is 42.")]},
+            {"replies": [ChatMessage.from_assistant(tool_calls=[delegate], meta={"usage": {"total_tokens": 30}})]},
+            {"replies": [ChatMessage.from_assistant("The answer is 42.", meta={"usage": {"total_tokens": 80}})]},
             {"replies": [ChatMessage.from_assistant("Still 42.")]},
         ]
         with TemporaryDirectory() as directory:
@@ -155,8 +189,10 @@ class RouterAgentTest(unittest.TestCase):
                 # The specialist's generator is constructed inside this patch.
                 component.output_types(replies=list[ChatMessage])(generator)
                 generator.side_effect = [
-                    {"replies": [ChatMessage.from_assistant(tool_calls=[query])]},
-                    {"replies": [ChatMessage.from_assistant("SQLite returned 42.")]},
+                    {"replies": [ChatMessage.from_assistant(tool_calls=[query], meta={"usage": {"total_tokens": 15}})]},
+                    {"replies": [ChatMessage.from_assistant("SQLite returned 42.", meta={
+                        "usage": {"prompt_tokens": 18, "completion_tokens": 2}
+                    })]},
                 ]
                 self.assertEqual(chat_cli.chat(prompt), "The answer is 42.")
                 self.assertTrue(db_path.is_file())
@@ -181,6 +217,10 @@ class RouterAgentTest(unittest.TestCase):
         self.assertEqual([event.name for event in activity if event.kind == "model"], [
             "router", "sqlite_agent", "sqlite_agent", "router", "router"
         ])
+        self.assertEqual(
+            [(event.name, event.usage.total) for event in activity if event.kind == "model_done"],
+            [("router", 30), ("sqlite_agent", 15), ("sqlite_agent", 20), ("router", 80), ("router", None)]
+        )
         specialist_prompt = next(event for event in activity if event.kind == "model" and event.name == "sqlite_agent")
         self.assertEqual(specialist_prompt.messages[-1].text, prompt)
         sqlite_events = [event for event in activity if event.name == "run_query"]
@@ -188,6 +228,19 @@ class RouterAgentTest(unittest.TestCase):
         self.assertIs(sqlite_events[0].key, sqlite_events[1].key)
         self.assertEqual(sqlite_events[1].detail, "1 row")
         self.assertGreater(sqlite_events[1].elapsed, 0)
+
+        with closing(sqlite3.connect(self.archive_path)) as archive:
+            self.assertEqual(archive.execute(
+                "SELECT user_message, assistant_reply, context_tokens FROM chat_turns ORDER BY id"
+            ).fetchall(), [(prompt, "The answer is 42.", 80), ("What was the answer?", "Still 42.", None)])
+            calls = archive.execute(
+                "SELECT sequence, parent_sequence, tool_name, status, outcome FROM chat_tool_calls ORDER BY sequence"
+            ).fetchall()
+            self.assertEqual(calls[0][1:], (None, "sqlite_agent", "completed", ""))
+            self.assertEqual(calls[1][1:], (calls[0][0], "run_query", "completed", "1 row"))
+            self.assertEqual(archive.execute(
+                "SELECT agent_name, total_tokens FROM chat_model_calls WHERE turn_id = 1 ORDER BY sequence"
+            ).fetchall(), [("router", 30), ("sqlite_agent", 15), ("sqlite_agent", 20), ("router", 80)])
 
     def test_cli_reset_tool_clears_history_and_ends_the_turn(self) -> None:
         reset = ToolCall(tool_name="reset_conversation", arguments={}, id="reset")
@@ -217,6 +270,24 @@ class RouterAgentTest(unittest.TestCase):
         self.assertTrue(messages[0].is_from("system"))
         self.assertEqual(messages[1].text, "Fresh message")
 
+        with closing(sqlite3.connect(self.archive_path)) as archive:
+            sessions = archive.execute("SELECT session_id, exit_reason FROM chat_turns ORDER BY id").fetchall()
+
+        self.assertEqual(sessions[0][0], sessions[1][0])
+        self.assertEqual(sessions[1][1], "reset_conversation")
+        self.assertNotEqual(sessions[2][0], sessions[1][0])
+
+    def test_failed_pipeline_turn_is_archived(self) -> None:
+        self.generator.side_effect = RuntimeError("Synthetic model failure")
+        with self.assertLogs(chat_cli.logger, level="ERROR"):
+            result = chat_cli.chat_response("This turn will fail.")
+
+        self.assertIn("Synthetic model failure", result.plain)
+        with closing(sqlite3.connect(self.archive_path)) as archive:
+            row = archive.execute("SELECT user_message, assistant_reply, error_type FROM chat_turns").fetchone()
+
+        self.assertEqual(row, ("This turn will fail.", None, "PipelineRuntimeError"))
+
     def test_slash_commands_are_local_and_clear_model_history(self) -> None:
         self.generator.side_effect = [
             {"replies": [ChatMessage.from_assistant("Earlier reply", meta={"usage": {"total_tokens": 129}})]},
@@ -245,27 +316,48 @@ class RouterAgentTest(unittest.TestCase):
         self.assertEqual(self.ensure_model_server.call_count, 2)
         self.assertEqual([message.text for message in self.generator.call_args.kwargs["messages"][1:]], ["Fresh message"])
 
-    def test_startup_failure_keeps_the_cli_ready_for_a_new_request(self) -> None:
-        self.ensure_model_server.side_effect = [OSError("Port is unavailable"), None]
-        self.generator.return_value = {"replies": [ChatMessage.from_assistant("Ready")]}
+    def test_model_failure_keeps_the_cli_ready_for_a_new_request(self) -> None:
+        self.generator.side_effect = [OSError("Port is unavailable"), {"replies": [ChatMessage.from_assistant("Ready")]}]
 
         with self.assertLogs(chat_cli.logger, level="ERROR") as logs:
             failure = chat_cli.chat_response("First request")
 
-        self.assertIn(local_model_runner.BASE_URL, failure.plain)
         self.assertIn("Port is unavailable", failure.plain)
         self.assertIn("See /logs", failure.plain)
-        self.assertIn("MLX startup failed", logs.output[0])
+        self.assertIn("Chat turn failed", logs.output[0])
         self.assertIn("Traceback (most recent call last):", logs.output[0])
-        self.generator.assert_not_called()
 
         self.assertIsInstance(chat_cli.chat_response("Second request"), Panel)
-        self.assertEqual(self.ensure_model_server.call_args.args, (self.router_agent.MODEL_KEY,))
-        self.generator.assert_called_once()
+        self.assertEqual(self.ensure_model_server.call_count, 2)
+        self.assertEqual(self.generator.call_count, 2)
+
+    def test_selected_model_and_reasoning_apply_to_router_and_specialists(self) -> None:
+        router = self.router_agent.pipeline.get_component("agent").chat_generator
+        selection = ("Qwen3.5-9B-4bit", "On")
+        self.generator.return_value = {"replies": [ChatMessage.from_assistant("Ready")]}
+
+        def reply(**kwargs):
+            specialist = haystack_factory.build_chat_generator("Qwen3.5-4B-MLX-4bit")
+            self.assertEqual(specialist.model, router.model)
+            self.assertEqual(specialist.generation_kwargs, router.generation_kwargs)
+
+            return self.generator.return_value
+
+        self.generator.side_effect = reply
+        with (
+            patch.object(chat_cli.model_picker, "selection", selection),
+            patch.object(router, "model", router.model),
+            patch.object(router, "generation_kwargs", router.generation_kwargs)
+        ):
+            self.assertEqual(chat_cli.chat("Hello"), "Ready")
+            self.assertTrue(router.model.endswith(selection[0]))
+            self.assertTrue(router.generation_kwargs["extra_body"]["chat_template_kwargs"]["enable_thinking"])
+
+        self.ensure_model_server.assert_not_called()
+        self.assertIsNone(haystack_factory.active_model.get())
 
     def test_inline_cli_shows_error_traceback_without_enabling_logs(self) -> None:
-        self.ensure_model_server.side_effect = [OSError("Port is unavailable"), None]
-        self.generator.return_value = {"replies": [ChatMessage.from_assistant("Ready")]}
+        self.generator.side_effect = [OSError("Port is unavailable"), {"replies": [ChatMessage.from_assistant("Ready")]}]
         output = StringIO()
         errors = StringIO()
         with (
@@ -282,6 +374,44 @@ class RouterAgentTest(unittest.TestCase):
 
 
 class LocalModelStartupTest(unittest.TestCase):
+    def test_picker_requests_activation_after_reasoning_confirmation(self) -> None:
+        picker = chat_cli.ModelPicker()
+        keys = KeyBindings()
+        selections = []
+        picker.open("Phi-4-mini-instruct-4bit")
+        picker.bind(keys, lambda panel: None, selections.append)
+        choose = keys.get_bindings_for_keys((Keys.ControlM,))[0].handler
+
+        choose(None)
+        self.assertEqual(selections, [])
+        choose(None)
+
+        self.assertEqual(selections, [("Phi-4-mini-instruct-4bit", picker.levels[0])])
+        self.assertIsNone(picker.selection)
+
+    def test_activation_switches_managed_process_and_probes_selected_model(self) -> None:
+        model = "Phi-4-mini-instruct-4bit"
+        path = str(local_model_runner.MODELS_DIR / model)
+        with (
+            patch.object(local_model_runner, "_process") as managed,
+            patch.object(local_model_runner, "_model", local_model_runner.MODELS_DIR / "old-model"),
+            patch.object(local_model_runner, "run_model") as launch,
+            patch.object(local_model_runner.http.client, "HTTPConnection") as connection,
+        ):
+            managed.poll.return_value = None
+            response = connection.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = json.dumps({"model": path, "choices": [{}]}).encode()
+            local_model_runner.activate_model(model)
+            launch.assert_called_once_with(model, terminate_existing=True, output=None)
+            request = connection.return_value.request.call_args.args
+            self.assertEqual(request[:2], ("POST", "/v1/chat/completions"))
+            self.assertEqual(json.loads(request[2])["model"], path)
+
+            response.status = 404
+            with self.assertRaisesRegex(RuntimeError, "could not load Phi"):
+                local_model_runner.activate_model(model)
+
     def test_reuse_healthy_server_or_start_the_missing_one(self) -> None:
         with (
             patch.object(local_model_runner, "_server_is_healthy", side_effect=[True, False]),
@@ -295,6 +425,34 @@ class LocalModelStartupTest(unittest.TestCase):
 
 
 class TerminalLogStreamTest(unittest.TestCase):
+    def test_turn_summary_totals_model_calls_and_tracks_router_context(self) -> None:
+        timeline = terminal_logs.ActivityTimeline()
+        timeline.start()
+        timeline.record(ActivityEvent("model_done", name="router", usage=ModelUsage(25, 5, 30)))
+        timeline.record(ActivityEvent("model_done", name="sqlite_agent", usage=ModelUsage(900, 100, 1000)))
+        timeline.record(ActivityEvent("model_done", name="router", usage=ModelUsage(70, 10, 80)))
+        timeline.finish(1.5, failed=False, context_limit=1000)
+
+        self.assertIn("3 model calls", timeline.records()[-4].plain)
+        self.assertIn("1,110 total · 995 in / 115 out", timeline.records()[-3].plain)
+        self.assertIn("80 / 1,000 (8.00%)", timeline.records()[-2].plain)
+
+        timeline.start()
+        timeline.record(ActivityEvent("model_done", name="router", usage=ModelUsage(total=10)))
+        timeline.record(ActivityEvent("model_done", name="router"))
+        timeline.finish(0.5, failed=True, context_limit=1000)
+
+        self.assertIn("10 total (partial)", timeline.records()[-3].plain)
+        self.assertIn("Router context · unavailable", timeline.records()[-2].plain)
+
+        timeline.start()
+        timeline.record(ActivityEvent("model_done", name="router", usage=ModelUsage(total=20)))
+        timeline.record(ActivityEvent("tool_done", name="reset_conversation"))
+        timeline.finish(0.5, failed=False, context_limit=1000)
+
+        self.assertIn("20 total", timeline.records()[-3].plain)
+        self.assertIn("Router context · cleared", timeline.records()[-2].plain)
+
     def test_activity_keeps_chained_tracebacks_across_log_batches(self) -> None:
         timeline = terminal_logs.ActivityTimeline()
         timeline.start()

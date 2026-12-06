@@ -12,10 +12,17 @@ wheels/
 # Runtime logs
 logs/*.log
 
-# Web crawler output
+# Generated captures, crawls, and articles
 /agents/web-search-agent/web-data/
 /agents/tech-article-writer-agent/generated-articles/
+/agents/playwright-agent/page-resources/
 
 # SQLite databases and their sidecar files
 data/*.db
 data/*.db-*
+
+# Machine-specific model API configuration
+/model-config.json
+
+# OpenSSH control socket for the ASUS model runner
+/data/.asus-model-ssh

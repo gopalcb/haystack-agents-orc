@@ -21,7 +21,7 @@ from rich.cells import chop_cells
 from rich.console import Console
 from rich.text import Text
 
-from services.chat_activity import ActivityEvent
+from services.chat_activity import ActivityEvent, ModelUsage
 
 
 RECENT_LOG_LIMIT = 20
@@ -131,6 +131,9 @@ class ActivityTimeline:
         self.sqlite_calls = 0
         self.warnings = 0
         self.errors = 0
+        self.model_usage: list[ModelUsage] = []
+        self.router_tokens: int | None = None
+        self.context_cleared = False
         self.traceback_key: object | None = None
         self.prompt: tuple[str, tuple[ChatMessage, ...]] | None = None
         self.prompt_details: tuple[Text, ...] | None = None
@@ -144,22 +147,52 @@ class ActivityTimeline:
         self.turn += 1
         self.active = True
         self.sqlite_calls = self.warnings = self.errors = 0
+        self.model_usage.clear()
+        self.router_tokens = None
+        self.context_cleared = False
         self.clear_prompt()
         self.add_row(Text(f"── Turn {self.turn} ──", style="bold cyan"))
         self.progress = Text("  Preparing model", style="dim cyan")
 
-    def finish(self, elapsed: float, failed: bool) -> None:
+    def finish(self, elapsed: float, failed: bool, context_limit: int | None = None) -> None:
         self.active = self.model_active = False
         self.progress = None
         status = "✗ Turn failed" if failed else "✓ Reply ready"
         self.add_row(Text(f"{status} · {elapsed:.1f} s", style="bold red" if failed else "bold green"))
-        summary = f"{self.sqlite_calls} SQLite call" + ("" if self.sqlite_calls == 1 else "s")
+        calls = len(self.model_usage)
+        summary = f"{calls} model call" + ("" if calls == 1 else "s")
+        summary += f" · {self.sqlite_calls} SQLite call" + ("" if self.sqlite_calls == 1 else "s")
         summary += f" · {self.warnings} warning" + ("" if self.warnings == 1 else "s")
         if self.errors:
             summary += f" · {self.errors} error" + ("" if self.errors == 1 else "s")
 
         self.add_row(Text(f"  {summary}", style="dim"))
+        self._summarize_usage(context_limit)
         self.add_row(TURN_END_MESSAGE)
+
+    def _summarize_usage(self, context_limit: int | None) -> None:
+        totals = [usage.total for usage in self.model_usage if usage.total is not None]
+        tokens = "unavailable"
+        if totals:
+            tokens = f"{sum(totals):,} total"
+            if len(totals) < len(self.model_usage):
+                tokens += " (partial)"
+            else:
+                inputs = [usage.prompt for usage in self.model_usage if usage.prompt is not None]
+                outputs = [usage.completion for usage in self.model_usage if usage.completion is not None]
+                if len(inputs) == len(outputs) == len(totals):
+                    tokens += f" · {sum(inputs):,} in / {sum(outputs):,} out"
+
+        context = "unavailable"
+        if self.context_cleared:
+            context = "cleared"
+        elif self.router_tokens is not None:
+            context = f"{self.router_tokens:,} tokens"
+            if context_limit:
+                context = f"{self.router_tokens:,} / {context_limit:,} ({self.router_tokens / context_limit:.2%})"
+
+        self.add_row(Text(f"  Turn tokens · {tokens}", style="cyan"))
+        self.add_row(Text(f"  Router context · {context}", style="cyan"))
 
     def clear_prompt(self) -> None:
         self.prompt = self.prompt_details = None
@@ -190,9 +223,15 @@ class ActivityTimeline:
         elif event.kind == "model_done":
             self.model_active = False
             self.progress = None
+            if self.active:
+                self.model_usage.append(event.usage)
+                if event.name == "router":
+                    self.router_tokens = event.usage.total
         elif event.kind in {"tool_start", "tool_done"}:
             if event.kind == "tool_start" and event.name == "run_query":
                 self.sqlite_calls += 1
+            elif event.kind == "tool_done" and event.depth == 0 and event.name == "reset_conversation" and not event.failed:
+                self.context_cleared = True
 
             name = "SQLite · run_query" if event.name == "run_query" else event.name
             if event.depth == 0 and event.name.endswith("_agent"):

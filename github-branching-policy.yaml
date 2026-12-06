@@ -1,0 +1,11 @@
+main_branch_changes_allowed: never
+can_agent_push_to_main_branch: never
+can_agent_push_to_development_branch: always
+can_agent_push_to_feature_branches: always
+can_agent_push_to_hotfix_branches: always
+can_agent_push_to_release_branches: always
+can_agent_push_to_experimental_branches: always
+can_agent_push_to_other_branches: always
+can_agent_create_branches: always
+can_agent_create_pull_requests: always
+can_agent_merge_pull_requests: never

@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS user (
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+You have only READ permission to the 
+
 Rules:
 - entry_name: If user does not provide one, invent a short descriptive name.
 - api_url: Required. If missing, ask the user before inserting.

@@ -19,7 +19,7 @@ pipeline = create_pipeline(
             model_key=MODEL_KEY,
             context_filenames=PROFILE["context_files"],
             tool_list=load_registered_agent_tools(),
-            exit_conditions=["text", reset_conversation_tool.name],
+            exit_conditions=["text", reset_conversation_tool.name, "playwright_agent"],
         ),
     },
     connections=[("turn.messages", "agent.messages")],
