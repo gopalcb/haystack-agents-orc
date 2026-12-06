@@ -1,6 +1,6 @@
 # SQLite agent CLI
 
-Run `python sqlite-agents/chat_cli.py` from the repository root after installing `requirements.txt` and starting the local MLX server on port 8080.
+Run `python sqlite-agents/chat_cli.py` from the repository root after installing `requirements.txt`. The first chat starts the configured MLX model if port 8080 has no healthy MLX server. The CLI reuses a healthy server and stops a server it started when you quit. If startup fails, `/logs` shows the log file containing the server output.
 
 | Command | Action |
 | --- | --- |
@@ -10,3 +10,5 @@ Run `python sqlite-agents/chat_cli.py` from the repository root after installing
 | `/logs` | Show the latest 20 log entries and the path to the full log file. |
 
 The full-screen view follows new replies. Use PgUp and PgDn to read earlier messages. To follow logs live, run `tail -f` with the file path shown by `/logs` in a second terminal.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the pipeline, tools, and database layout.

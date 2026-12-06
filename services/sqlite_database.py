@@ -1,9 +1,11 @@
 import sqlite_utils
 import uuid
 
+from .sqlite_paths import DATA_DIR
 
-# Create sqlite db
-db = sqlite_utils.Database("multi_agent_system.db")
+
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+db = sqlite_utils.Database(DATA_DIR / "multi_agent_system.db")
 
 
 def upsert(table: str, records: list[dict] | dict, pkey: str = None):
@@ -21,10 +23,10 @@ def upsert(table: str, records: list[dict] | dict, pkey: str = None):
     pkey = pkey if pkey else "row_guid"
 
     for record in records:
-        if not isinstance(records, dict):
+        if not isinstance(record, dict):
             raise
 
-        if "row_guid" not in records:
+        if "row_guid" not in record:
             record["row_guid"] = str(uuid.uuid4())
 
         if pkey not in record:

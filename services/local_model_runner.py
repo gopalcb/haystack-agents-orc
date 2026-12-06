@@ -1,3 +1,4 @@
+import errno
 import http.client
 import socket
 import subprocess
@@ -5,6 +6,7 @@ import sys
 from pathlib import Path
 from threading import RLock
 from time import monotonic, sleep
+from typing import TextIO
 
 
 PORT = 8080
@@ -20,7 +22,24 @@ _process: subprocess.Popen | None = None
 _model: Path | None = None
 
 
-def run_model(model: str | Path, terminate_existing: bool = False) -> subprocess.Popen:
+def ensure_model_server(model: str | Path, *, output: TextIO | None = None) -> None:
+    """Reuse a healthy MLX endpoint or start the requested model."""
+    if _server_is_healthy(timeout=1):
+
+        return
+
+    try:
+        run_model(model, output=output)
+
+    except OSError as error:
+        # A server from another terminal may have started after the health check.
+        if error.errno != errno.EADDRINUSE or not _server_is_healthy(timeout=1):
+            raise
+
+
+def run_model(
+    model: str | Path, terminate_existing: bool = False, *, output: TextIO | None = None
+) -> subprocess.Popen:
     """Start or reuse a local MLX model. Replacing it requires terminate_existing."""
     global _process, _model
 
@@ -31,11 +50,12 @@ def run_model(model: str | Path, terminate_existing: bool = False) -> subprocess
     with _lock:
         if _process is not None and _process.poll() is None:
             if _model == model_path:
+
                 return _process
-            
+
             if not terminate_existing:
                 raise RuntimeError(f"Model {_model} is already running on {BASE_URL}")
-            
+
             stop_model()
 
         # An existing listener could answer the new server's health check.
@@ -56,11 +76,14 @@ def run_model(model: str | Path, terminate_existing: bool = False) -> subprocess
                 str(PORT),
             ],
             stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT if output is not None else None,
         )
         _model = model_path
 
         try:
             _wait_until_ready(_process, model_path)
+
         except BaseException:
             stop_model()
             raise
@@ -77,6 +100,7 @@ def stop_model() -> None:
             _process.terminate()
             try:
                 _process.wait(timeout=5)
+
             except subprocess.TimeoutExpired:
                 _process.kill()
                 _process.wait()
@@ -92,16 +116,24 @@ def _wait_until_ready(process: subprocess.Popen, model: Path) -> None:
         if return_code is not None:
             raise RuntimeError(f"MLX server for {model} exited with status {return_code}")
 
-        connection = http.client.HTTPConnection(HOST, PORT, timeout=min(1, remaining))
-        
-        try:
-            connection.request("GET", "/health")
-            if connection.getresponse().status == 200 and process.poll() is None:
-                return
-        except (OSError, http.client.HTTPException):
-            pass
-        finally:
-            connection.close()
+        if _server_is_healthy(timeout=min(1, remaining)) and process.poll() is None:
+
+            return
         sleep(min(0.1, max(0, deadline - monotonic())))
 
     raise TimeoutError(f"MLX server for {model} did not become ready at {BASE_URL}")
+
+
+def _server_is_healthy(timeout: float) -> bool:
+    connection = http.client.HTTPConnection(HOST, PORT, timeout=timeout)
+    try:
+        connection.request("GET", "/health")
+
+        return connection.getresponse().status == 200
+
+    except (OSError, http.client.HTTPException):
+
+        return False
+
+    finally:
+        connection.close()

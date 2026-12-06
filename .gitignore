@@ -11,3 +11,7 @@ wheels/
 
 # Runtime logs
 logs/*.log
+
+# SQLite databases and their sidecar files
+data/*.db
+data/*.db-*

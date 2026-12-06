@@ -4,14 +4,16 @@ from pathlib import Path
 import re
 from typing import Any
 
-from haystack import Pipeline, tracing
+from haystack import Pipeline, component, tracing
 from haystack.components.agents import Agent
 from haystack.components.generators.chat import OpenAIChatGenerator
 from haystack.dataclasses import ChatMessage
 from haystack.logging import configure_logging
-from haystack.tools import AgentTool, Tool
+from haystack.tools import AgentTool, Tool, tool
 from haystack.tracing.logging_tracer import LoggingTracer
 from haystack.utils import Secret
+
+from .local_model_runner import BASE_URL, MODELS_DIR
 
 configure_logging(propagate=False)
 logging.getLogger("haystack").setLevel(logging.INFO)
@@ -22,14 +24,14 @@ tracing.enable_tracing(LoggingTracer())
 MODELS = {
     "Qwen3.5-9B-4bit": {
         "API_KEY": "mlx",
-        "DIR": "/Users/gb/models",
-        "API_BASE_URL": "http://127.0.0.1:8080/v1",
+        "DIR": str(MODELS_DIR),
+        "API_BASE_URL": BASE_URL,
         "TOOL_CHOICE": "auto",
     },
     "Qwen3.5-4B-MLX-4bit": {
         "API_KEY": "mlx",
-        "DIR": "/Users/gb/models",
-        "API_BASE_URL": "http://127.0.0.1:8080/v1",
+        "DIR": str(MODELS_DIR),
+        "API_BASE_URL": BASE_URL,
         "TOOL_CHOICE": "auto",
     },
 }
@@ -193,3 +195,23 @@ def create_pipeline(components: dict, connections: list) -> Pipeline:
         pipeline.connect(sender, receiver)
 
     return pipeline
+
+
+@component
+class ChatTurn:
+    """Prepare the messages for the next agent turn."""
+
+    @component.output_types(messages=list[ChatMessage])
+    def run(self, message: str, history: list[ChatMessage] | None = None) -> dict[str, list[ChatMessage]]:
+        return {"messages": [*(history or []), ChatMessage.from_user(message)]}
+
+
+RESET_RESPONSE = "Conversation reset."
+
+
+def request_conversation_reset() -> str:
+    """Clear conversation history when the user asks to start a new conversation."""
+    return RESET_RESPONSE
+
+
+reset_conversation_tool = tool(request_conversation_reset, name="reset_conversation")
