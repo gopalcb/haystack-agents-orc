@@ -6,18 +6,20 @@ For a new checkout, use Python 3.13 or newer to create the environment with `pyt
 
 The CLI sends chat prompts to the router. It delegates local database requests to `sqlite-agent` and GitHub pull and push requests to `github-agent`. Both specialists are listed in `agent-registry.json`.
 
-The first chat starts the configured MLX model if port 8080 has no healthy MLX server. The CLI reuses a healthy server and stops a server it started when you quit. If startup fails, `/logs` shows the server output file.
+The first chat starts the configured MLX model if port 8080 has no healthy MLX server. The CLI reuses a healthy server and stops a server it started when you quit. If startup fails, `/logs raw` shows the captured server output.
 
 | Command | Action |
 | --- | --- |
 | `/models` | List the configured models and mark the active one. |
 | `/context` | Show the model's context limit from `config.json` and the prompt-plus-completion token count from the last model request. |
 | `/clear` | Clear the conversation and the visible transcript in terminal mode. |
-| `/logs` | Toggle live logs. The full-screen pane starts open and labels the current file as `../logs/<file>`. |
+| `/logs` | Show or hide the activity pane. In inline mode, toggle the compact log stream. |
+| `/logs raw` | Toggle timestamped diagnostics, including MLX output captured from a server started by the CLI. |
+| `/prompt` | Show the messages from the latest model request. Press F2 in full-screen mode to inspect them during a turn. |
 
-The full-screen view gives chat the left 60% and live logs the right 40%. New replies and log entries appear at the bottom of their panes, with older entries moving up. Use PgUp and PgDn for chat, or Shift+PgUp and Shift+PgDn to scroll logs once the scrollbar appears. Hiding logs gives chat the full width. In inline mode, use `/logs` to start streaming logs into the output.
+The full-screen view gives chat the left 60% and activity the right 40%. New activity appears at the bottom. Use PgUp and PgDn for chat, or Shift+PgUp and Shift+PgDn to scroll the right pane. Hiding the right pane gives chat the full width.
 
-Terminal logs start with their colored severity label. Haystack sources, numbers, quoted text, and separators have distinct colors. Saved log files retain timestamps.
+The timeline shows the current prompt preview, one live MLX prompt progress row when counters are available, tool outcomes and timings, and warnings or errors. `/prompt` shows the latest request's messages by role. The previews and prompt details stay in terminal memory. The raw view shows the current file as `../logs/<file>`.
 
 Each submitted chat prompt starts below a divider. The `working...` spinner stays visible until a reply or error appears, and the right pane adds a divider after the turn's logs.
 

@@ -4,6 +4,7 @@ import logging
 import sqlite3
 from typing import Annotated
 
+from services.chat_activity import set_tool_outcome
 from services.sqlite_paths import DATA_DIR
 
 
@@ -41,14 +42,21 @@ def run_query(query: Annotated[str, "Valid SQLite SQL query to execute."]) -> st
             if cursor.description:
                 rows = [dict(row) for row in cursor.fetchall()]
                 logger.info("SQLite query returned %d row(s)", len(rows))
+                set_tool_outcome(f"{len(rows)} {'row' if len(rows) == 1 else 'rows'}")
 
                 return json.dumps(rows, indent=2, default=str)
 
-            logger.info("SQLite statement completed (rowcount=%d)", cursor.rowcount)
+            rowcount = cursor.rowcount
+            logger.info("SQLite statement completed (rowcount=%d)", rowcount)
 
-            return f"Success ({cursor.rowcount} rows affected)"
+        outcome = f"{rowcount} rows affected" if rowcount >= 0 else "statement completed"
+        set_tool_outcome(outcome)
+
+        return f"Success ({rowcount} rows affected)"
 
     except (OSError, sqlite3.Error) as error:
-        logger.warning("SQLite query failed (%s)", getattr(error, "sqlite_errorname", type(error).__name__))
+        reason = getattr(error, "sqlite_errorname", type(error).__name__)
+        logger.warning("SQLite query failed (%s)", reason)
+        set_tool_outcome(reason, failed=True)
 
         return f"Error: {error}"

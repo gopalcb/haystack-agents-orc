@@ -5,7 +5,7 @@
 - Use `services/sqlite_paths.py` to resolve SQLite files under the repository's `data/` directory. Keep runtime databases out of Git.
 - Use the project-root `logs/` directory for runtime logs, regardless of the working directory. Keep logs out of Git.
 - Keep terminal log following in `chat-interface/terminal-ui/stream_logs.py`.
-- In terminal logs, show the severity first and distinguish severity, Haystack sources, digits, quoted text, and separators with color. Keep timestamps in saved logs.
+- Show severity first in compact terminal logs. Use color for severity, Haystack sources, digits, quotes, and separators. Keep timestamps in the raw view and saved logs.
 - Prefer the smallest correct change. Reuse existing code and preserve caller behavior unless the request changes it. Verify through normal entry points. Use temporary databases and scripted model replies for offline agent tests.
 - Use explicit loops for filtering and searching. Call existing functions directly. Use nested functions for enclosing state or local callbacks. Comment on decisions a reader would otherwise have to infer.
 - Omit standalone `*` separators and trailing commas in function parameter lists.

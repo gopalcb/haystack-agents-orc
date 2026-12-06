@@ -75,7 +75,8 @@ def attach_haystack_logging(
     level: int = LOG_LEVEL,
     enable_content_tracing: bool = False,
     noisy_level: int = logging.WARNING,
-    include_console: bool = True
+    include_console: bool = True,
+    tracer: LoggingTracer | None = None
 ) -> logging.Logger:
     """Route Haystack, pipeline, and tracer logs into app_logger's handlers."""
     haystack_logger = logging.getLogger("haystack")
@@ -92,7 +93,7 @@ def attach_haystack_logging(
     silence_noisy_loggers(level=noisy_level)
 
     tracing.tracer.is_content_tracing_enabled = enable_content_tracing
-    tracing.enable_tracing(LoggingTracer())
+    tracing.enable_tracing(tracer if tracer is not None else LoggingTracer())
 
     return haystack_logger
 

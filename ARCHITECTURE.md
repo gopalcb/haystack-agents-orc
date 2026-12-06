@@ -4,10 +4,11 @@ Local Agents is a terminal application built with Haystack. The router and SQLit
 
 ## Request flow
 
-1. `./chat` starts `chat-interface/terminal-ui/chat_cli.py` using the project virtual environment. The full-screen UI places chat on the left and live logs on the right in a 60/40 split. It uses `services/local_model_runner.py` to ensure MLX is ready before a chat turn.
+1. `./chat` starts `chat-interface/terminal-ui/chat_cli.py` using the project virtual environment. The full-screen UI places chat on the left and turn activity on the right in a 60/40 split. It uses `services/local_model_runner.py` to ensure MLX is ready before a chat turn.
 2. `agents/router-agent/agent.py` builds the CLI's Haystack pipeline. It reads `agent-registry.json`, calls each registered module's `build_agent()`, and wraps the returned agent as a Haystack tool. Registry IDs use hyphens and tool names use underscores. `system-context/router-agent-instructions.md` tells the router when to delegate and how to relay specialist results.
 3. `services/chat_session.py` owns the CLI conversation history and token usage. `ChatTurn` in `services/haystack_factory.py` passes the new message and history to the router. A specialist receives a delegated task with the relevant context supplied by the router. The router's `reset_conversation` tool ends the turn and clears the session.
 4. The registered specialists return their final replies to the router. `agents/sqlite-agent/agent.py` handles local database requests using `run_query`. `agents/github-agent/agent.py` handles GitHub pull and push requests using `run_cli`. Each specialist loads its instructions from `system-context/`.
+5. `services/chat_activity.py` forwards model inputs and tool timing to the terminal during a turn. The `before_llm` hook supplies the messages and Haystack spans time each tool. Prompt details stay in terminal memory. `stream_logs.py` combines those events with progress and warnings from the run file.
 
 ## Web crawler
 
@@ -19,7 +20,7 @@ Local Agents is a terminal application built with Haystack. The router and SQLit
 | --- | --- |
 | `data/data.db` | SQLite database used by `run_query`, including the `local_apps` table. |
 | `data/multi_agent_system.db` | Shared record store used by `services/sqlite_database.py` and the factory's `run_turn()` helper. |
-| `logs/` | Per-run logs from `services/logger.py`, resolved from the project root. The full-screen log pane starts open and appends new lines at the bottom. `chat-interface/terminal-ui/stream_logs.py` follows the run file to include MLX subprocess output. |
+| `logs/` | Per-run logs from `services/logger.py`, resolved from the project root. The terminal's raw view includes output from an MLX subprocess started by the CLI. Reused servers retain their own output destination. |
 | `agents/web-search-agent/web-data/<session_data>/` | Markdown files from a single crawl, in a directory named with a UTC timestamp and a unique suffix. |
 
 `services/sqlite_paths.py` resolves `data/` relative to the repository. The database code creates it as needed. If an older checkout has databases outside `data/`, stop their writers and move the databases into `data/` before starting the app.

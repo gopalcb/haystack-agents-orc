@@ -10,11 +10,13 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from haystack import tracing
 from haystack.dataclasses import ChatMessage, ToolCall
 from prompt_toolkit.formatted_text import fragment_list_to_text
 from rich.console import Console
 from rich.panel import Panel
 
+from services.chat_activity import ActivityEvent, ActivityTracer, observe_activity
 from services.chat_session import create_chat_session
 from services import local_model_runner
 from tools import sqlite_tool
@@ -82,6 +84,7 @@ class RouterAgentTest(unittest.TestCase):
 
     def test_cli_delegates_database_requests_to_the_registered_agent(self) -> None:
         prompt = "Execute SELECT 42 AS answer"
+        activity: list[ActivityEvent] = []
         delegate = ToolCall(
             tool_name="sqlite_agent",
             arguments={"messages": [{"role": "user", "content": prompt}]},
@@ -98,6 +101,8 @@ class RouterAgentTest(unittest.TestCase):
             with (
                 patch.object(sqlite_tool, "DB_PATH", db_path),
                 patch("services.haystack_factory.OpenAIChatGenerator.run") as generator,
+                patch.object(tracing.tracer, "actual_tracer", ActivityTracer()),
+                observe_activity(activity.append),
                 self.assertLogs("haystack", level="INFO") as turn_logs,
             ):
                 generator.side_effect = [
@@ -122,6 +127,16 @@ class RouterAgentTest(unittest.TestCase):
         self.assertIn("entry point for the local agents chat", router_messages[0].text)
         self.assertEqual(router_messages[-3].tool_call_result.result, "SQLite returned 42.")
         self.assertEqual(router_messages[-2].text, "The answer is 42.")
+        self.assertEqual([event.name for event in activity if event.kind == "model"], [
+            "router", "sqlite_agent", "sqlite_agent", "router", "router"
+        ])
+        specialist_prompt = next(event for event in activity if event.kind == "model" and event.name == "sqlite_agent")
+        self.assertEqual(specialist_prompt.messages[-1].text, prompt)
+        sqlite_events = [event for event in activity if event.name == "run_query"]
+        self.assertEqual([event.kind for event in sqlite_events], ["tool_start", "tool_done"])
+        self.assertIs(sqlite_events[0].key, sqlite_events[1].key)
+        self.assertEqual(sqlite_events[1].detail, "1 row")
+        self.assertGreater(sqlite_events[1].elapsed, 0)
 
     def test_cli_reset_tool_clears_history_and_ends_the_turn(self) -> None:
         reset = ToolCall(tool_name="reset_conversation", arguments={}, id="reset")
@@ -211,6 +226,47 @@ class LocalModelStartupTest(unittest.TestCase):
 
 
 class TerminalLogStreamTest(unittest.TestCase):
+    def test_activity_updates_progress_and_preserves_prompt_roles(self) -> None:
+        timeline = terminal_logs.ActivityTimeline()
+        timeline.start()
+        timeline.record(ActivityEvent(
+            "model", name="sqlite_agent", messages=(
+                ChatMessage.from_system("System instructions"),
+                ChatMessage.from_user("[bold]List saved apps[/bold]"),
+            )
+        ))
+        timeline.read_logs([
+            "2026-12-05 22:56:33,651 - INFO - Prompt processing progress: 55/57",
+            "2026-12-05 22:56:33,652 - INFO - Prompt processing progress: 56/57",
+            "2026-12-05 22:56:33,653 - INFO - Prompt Cache: 10 sequences, 0.75 GB",
+            '127.0.0.1 - - [05/Dec/2026 22:56:33] "POST /v1/chat/completions HTTP/1.1" 200 -',
+        ])
+        rows = "\n".join(row.plain for row in timeline.records())
+        self.assertIn("SQLite agent · Processing delegated task", rows)
+        self.assertIn("“[bold]List saved apps[/bold]”", rows)
+        self.assertIn("Preparing prompt 56/57", rows)
+        self.assertNotIn("55/57", rows)
+        self.assertNotIn("Prompt Cache", rows)
+        self.assertNotIn("200", rows)
+        self.assertEqual([row.plain for row in timeline.prompt_records()][1:], [
+            "System", "System instructions", "User", "[bold]List saved apps[/bold]"
+        ])
+
+        timeline.read_logs([
+            "2026-12-05 22:56:33,654 - INFO - Prompt processing progress: 57/57",
+            "2026-12-05 22:56:33 | WARNING  | haystack.sqlite:12 | Retrying SQLite",
+            '127.0.0.1 - - [05/Dec/2026 22:56:33] "POST /v1/chat/completions HTTP/1.1" 503 -',
+        ])
+        self.assertIsNone(timeline.progress)
+        self.assertTrue(timeline.active)
+        timeline.finish(1.5, failed=True)
+        rows = "\n".join(row.plain if hasattr(row, "plain") else row for row in timeline.records())
+        self.assertIn("WARNING Retrying SQLite", rows)
+        self.assertIn("ERROR MLX HTTP 503", rows)
+        self.assertIn("Turn failed · 1.5 s", rows)
+        self.assertIn("1 warning · 1 error", rows)
+        self.assertEqual(timeline.records()[-1], terminal_logs.TURN_END_MESSAGE)
+
     def test_log_pane_separates_completed_turns(self) -> None:
         end_record = f"2026-12-05 22:56:36 | INFO | haystack.chat_cli:1 | {terminal_logs.TURN_END_MESSAGE}"
         lines = deque(["Turn output", end_record, "Next turn"])

@@ -40,6 +40,7 @@ Builds Haystack pipelines, agents, and generators. `MODELS` is the registry for 
 - `get_model_context_window` reads the token limit from a local model's configuration.
 - `serialize_result` converts Haystack turn output to JSON for the legacy turn log.
 - `build_chat_generator` creates an OpenAI-compatible chat generator for a registered model.
+- `show_model_prompt` publishes model input to the active terminal observer before generation.
 - `log_pending_tool_calls` records tool names before execution without logging their arguments.
 - `log_tool_failures` records failed tool names without logging result contents.
 - `create_agent` configures an agent with its generator, system prompt, tools, and exit conditions.
@@ -48,6 +49,12 @@ Builds Haystack pipelines, agents, and generators. `MODELS` is the registry for 
 - `create_pipeline` adds named components and connects their sockets.
 - `ChatTurn` is the pipeline input component. `ChatTurn.run` appends the user message to the supplied history.
 - `request_conversation_reset` publishes the reset response through `reset_conversation_tool`.
+
+### `services/chat_activity.py`
+
+- `ActivityEvent` carries model, tool, and timing information to the terminal. `observe_activity` binds a turn-local callback that follows execution across worker threads.
+- `publish_model_prompt` sends the current agent and messages to the observer. `set_tool_outcome` records a short outcome on the active tool span.
+- `ActivityTracer` extends Haystack's logging tracer. `ActivityTracer.trace` times tool calls and publishes model completion while preserving standard logging.
 
 ### `services/local_model_runner.py`
 
@@ -61,7 +68,7 @@ Builds Haystack pipelines, agents, and generators. `MODELS` is the registry for 
 
 - `setup_logger` creates console and per-run file handlers. `LOG_PATH` points to the project-root log directory by default.
 - `silence_noisy_loggers` lowers HTTP client logging verbosity.
-- `attach_haystack_logging` routes Haystack logs to the application's handlers and configures tracing.
+- `attach_haystack_logging` routes Haystack logs to the application's handlers and installs the default or supplied tracer.
 - `QueueLogHandler` buffers formatted records for readers. `QueueLogHandler.__init__` initializes history and subscriber state. `QueueLogHandler.emit` publishes a record. `QueueLogHandler.subscribe` returns a history snapshot and live queue. `QueueLogHandler.recent` reads recent records. `QueueLogHandler.unsubscribe` detaches a queue.
 - `attach_stream_handler` registers a formatted queue handler on a logger.
 - `_background_job` emits sample worker logs. `start_background_job` starts that worker, and `stop_background_job` signals it to stop.
@@ -80,7 +87,7 @@ Builds Haystack pipelines, agents, and generators. `MODELS` is the registry for 
 - `agents/web-search-agent/web_crawler.py` is a standalone crawler. `load_target_urls` validates configured page URLs, `crawl_page` converts a fetched HTML page to Markdown, and `main` saves pages into a crawl session directory.
 - `agents/web-search-agent/target_urls.yaml` supplies the standalone crawler's page URLs.
 - `agents/logs-cleanup-agent/agent.py` is a placeholder for the log cleanup agent.
-- `tools/sqlite_tool.py` exposes `run_query`, which executes one SQL statement against the agent database and returns rows, a write result, or an error. `get_latest_username` reads the most recently inserted nonblank username for terminal prompt labels.
+- `tools/sqlite_tool.py` exposes `run_query`, which executes one SQL statement against the agent database, returns rows, a write result, or an error, and supplies a short activity outcome. `get_latest_username` reads the most recently inserted nonblank username for terminal prompt labels.
 - `tools/cli_tool.py` exposes `run_cli`, which executes an argv-based command with optional input, a working directory, and a timeout. It returns stdout, stderr, exit code, and an error message for the caller.
 
 ### `chat-interface/terminal-ui/chat_cli.py`
@@ -93,22 +100,28 @@ Builds Haystack pipelines, agents, and generators. `MODELS` is the registry for 
   - `run_interactive.render_transcript` renders and caches formatted transcript rows.
   - `run_interactive.transcript_cursor` uses the rendered transcript at the current width to position the view at its scroll anchor.
   - `run_interactive.animate_loader` redraws the `working...` spinner while a chat turn is active.
-  - `run_interactive.reply` runs a model turn in a worker thread, shows its result, and marks the end of its log records.
-  - `run_interactive.show_live_logs` starts the live log pane on startup or when reopened.
+  - `run_interactive.dispatch_activity` queues worker events on the UI thread. `run_interactive.record_activity` drains available log records and updates the timeline.
+  - `run_interactive.reply` observes a model turn in a worker thread, shows its result, and closes its activity summary.
+  - `run_interactive.collect_logs` feeds raw lines to both views. `run_interactive.start_log_follow` starts file polling.
+  - `run_interactive.log_view` supplies activity, raw, or prompt records. `run_interactive.select_log_mode` switches views and resets scrolling. `run_interactive.toggle_model_prompt` handles F2, including while a turn is running.
   - `run_interactive.submit` routes submitted text to quit, local command, or chat handling, and adds a divider and current username label to each chat prompt. `run_interactive.status` renders the keyboard help or busy indicator.
   - `run_interactive.exit_chat` closes the terminal application. `run_interactive.scroll_transcript` handles page navigation.
   - `run_interactive.scroll_log_pane` handles Shift+PgUp and Shift+PgDn for the right pane.
-- `run_inline` labels prompts with the current username and displays replies without the full-screen UI. Both modes fall back to `You`. `main` configures logging, chooses the terminal mode, and cleans up any server started by the CLI.
+- `run_inline` labels input with the current username and provides replies, log streaming, and prompt inspection without the full-screen UI. Both modes fall back to `You`. `main` configures logging and tracing, chooses the terminal mode, and cleans up any server started by the CLI.
 
 ### `chat-interface/terminal-ui/stream_logs.py`
 
-- `format_log_line` removes display timestamps and colors severity, Haystack sources, digits, quotes, and separators. `format_log_lines` combines styled records for inline output.
+- `format_log_line` styles severity, Haystack sources, digits, quotes, and separators, and can preserve timestamps. `format_log_lines` combines styled records for inline output.
+- `agent_label` formats an agent name for the pane. `format_prompt` styles model messages by role with literal text and tool details.
+- `ActivityTimeline` manages live turn activity. `ActivityTimeline.__init__` initializes counters and display state. `ActivityTimeline.add_row` appends or updates a bounded row. `ActivityTimeline.start` opens a numbered turn. `ActivityTimeline.finish` shows the elapsed time, status, counts, and divider.
+  - `ActivityTimeline.record` applies model and tool events. `ActivityTimeline.read_logs` updates MLX progress and collects alerts. `ActivityTimeline.records` returns recent activity and the transient progress row.
+  - `ActivityTimeline.clear_prompt` releases the model input snapshot. `ActivityTimeline.prompt_records` formats the latest request on demand.
 - `_read_recent_lines` reads completed lines from the open run log and keeps the latest entries.
 - `_follow_log` polls for appended lines and flushes the last batch on stop.
 - `start_log_stream` shows recent entries, starts an inline follower, and returns `start_log_stream.stop` to stop it.
-- `follow_log_panel` updates the full-screen log buffer and requests a redraw.
+- `open_log_tail` opens the full-screen reader. `open_log_tail.read_updates` delivers new complete lines from a shared file cursor. `follow_log_panel` polls it and requests redraws.
 - `LogScrollbar` is the right-pane scrollbar. `LogScrollbar.create_margin` draws it only when log rows overflow.
-- `create_log_panel` builds the log path header, divider, and bottom-aligned log view. `create_log_panel.log_content` caches wrapped entries, renders turn-end dividers, and anchors the visible rows. `create_log_panel.scroll` pages through the log buffer or resets the view to the latest entries.
+- `create_log_panel` builds the shared right pane. `create_log_panel.title` labels the chosen view and log path. `create_log_panel.log_content` caches wrapped entries and anchors the visible rows. `create_log_panel.scroll` pages through the buffer or resets the selected view.
 
 ## Tests
 
@@ -116,12 +129,13 @@ Builds Haystack pipelines, agents, and generators. `MODELS` is the registry for 
   - `SQLiteAgentTest.test_query_error_logs_reason_without_sql_text` checks that SQLite failure diagnostics omit SQL text.
   - `SQLiteAgentTest.test_query_tool_and_follow_up_keep_one_system_prompt` checks SQLite tool output, context usage, and prompt handling on follow-up.
 - `RouterAgentTest` covers the CLI's router session. `RouterAgentTest.setUp` resets the session and mocks the router generator and server startup.
-  - `RouterAgentTest.test_cli_delegates_database_requests_to_the_registered_agent` verifies the router calls the SQLite specialist, receives its result, and retains it for follow-ups.
+  - `RouterAgentTest.test_cli_delegates_database_requests_to_the_registered_agent` verifies delegation, follow-up history, private model previews, and per-call SQLite results and timing.
   - `RouterAgentTest.test_cli_reset_tool_clears_history_and_ends_the_turn` checks model-requested reset through the CLI.
   - `RouterAgentTest.test_slash_commands_are_local_and_clear_model_history` checks local command output and confirms `/clear` removes prior messages.
   - `RouterAgentTest.test_startup_failure_keeps_the_cli_ready_for_a_new_request` checks startup diagnostics and recovery on the next prompt.
 - `LocalModelStartupTest` checks server startup without running MLX. `LocalModelStartupTest.test_reuse_healthy_server_or_start_the_missing_one` verifies reuse and launch paths.
 - `TerminalLogStreamTest` checks terminal log following. `TerminalLogStreamTest.test_stream_reads_existing_and_appended_log_lines` verifies both initial history and new file writes. `TerminalLogStreamTest.test_log_pane_scrolls_by_wrapped_rows` checks the scroll anchor after wrapping.
+  - `TerminalLogStreamTest.test_activity_updates_progress_and_preserves_prompt_roles` checks in-place MLX progress, safe prompt formatting, alerts, and turn summaries.
   - `TerminalLogStreamTest.test_log_pane_separates_completed_turns` verifies that the turn-end record renders as a divider.
   - `TerminalLogStreamTest.test_log_display_hides_timestamps_and_colors_roles` covers both log formats. `TerminalLogStreamTest.test_log_pane_preserves_color_after_wrapping` checks the styled pane rows. `TerminalLogStreamTest.test_log_display_colors_quotes_and_punctuation` checks quoted text and separators.
 - `tests/test_local_model_runner.py` checks a live MLX server. `_complete` verifies the server can generate a completion. `test_model_lifecycle` checks model startup, replacement, reuse, and shutdown. `load_tests` registers the lifecycle check with `unittest`.

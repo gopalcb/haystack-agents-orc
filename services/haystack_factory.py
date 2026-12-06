@@ -13,6 +13,7 @@ from haystack.hooks import hook
 from haystack.tools import AgentTool, Tool, tool
 from haystack.utils import Secret
 
+from .chat_activity import publish_model_prompt
 from .local_model_runner import BASE_URL, MODELS_DIR
 
 logger = logging.getLogger(f"haystack.{__name__}")
@@ -122,6 +123,12 @@ def build_chat_generator(model_key: str, generation_kwargs: dict = None) -> Open
 
 
 @hook
+def show_model_prompt(state: State) -> None:
+    """Expose the pending model input to an active terminal observer."""
+    publish_model_prompt(state.data["messages"])
+
+
+@hook
 def log_pending_tool_calls(state: State) -> None:
     """Log requested tool names before execution."""
     for call in state.data["messages"][-1].tool_calls:
@@ -166,7 +173,11 @@ def create_agent(
         exit_conditions=exit_conditions,
         max_agent_steps=DEFAULT_MAX_STEPS,
         tool_concurrency_limit=DEFAULT_TCL,
-        hooks={"before_tool": [log_pending_tool_calls], "after_tool": [log_tool_failures]},
+        hooks={
+            "before_llm": [show_model_prompt],
+            "before_tool": [log_pending_tool_calls],
+            "after_tool": [log_tool_failures],
+        },
     )
     logger.debug("Configured agent for %s with %d tool(s)", model_key, len(tool_list))
 

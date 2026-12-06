@@ -3,7 +3,7 @@ from collections import deque
 from importlib import import_module
 import logging
 import sys
-from functools import lru_cache
+from functools import lru_cache, partial
 from io import StringIO
 from pathlib import Path
 from time import monotonic
@@ -35,24 +35,26 @@ from rich.rule import Rule
 from rich.spinner import Spinner
 from rich.text import Text
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from stream_logs import (
+    ActivityTimeline,
     LOG_PANE_HISTORY_LIMIT,
     TURN_END_MESSAGE,
     create_log_panel,
     follow_log_panel,
     format_log_lines,
+    open_log_tail,
     start_log_stream,
 )
+from services.chat_activity import ActivityEvent, ActivityTracer, observe_activity
+from tools.sqlite_tool import get_latest_username
 
 if TYPE_CHECKING:
     from services.chat_session import ChatSessionFunctions
 
-if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-from tools.sqlite_tool import get_latest_username
-
-COMMANDS = ("/models", "/context", "/clear", "/logs")
+COMMANDS = ("/models", "/context", "/clear", "/logs", "/logs raw", "/prompt")
 COMMAND_HELP = "  ·  ".join(COMMANDS)
 CHAT_WIDTH_PERCENT = 60
 LOG_DIVIDER_WIDTH = 1
@@ -159,11 +161,12 @@ def run_interactive() -> None:
     busy = False
     loader = Spinner("dots", text=WORKING_TEXT)
     log_lines: deque[str] = deque(maxlen=LOG_PANE_HISTORY_LIMIT)
-    log_task = None
+    activity = ActivityTimeline()
+    log_mode = "Activity"
 
     def chat_width() -> int:
         columns = app.output.get_size().columns
-        if log_task is None:
+        if log_mode == "Hidden":
             return columns
 
         return max(1, (columns - LOG_DIVIDER_WIDTH) * CHAT_WIDTH_PERCENT // 100)
@@ -194,49 +197,92 @@ def run_interactive() -> None:
             app.invalidate()
             await asyncio.sleep(loader.interval / 1000)
 
+    def record_activity(event: ActivityEvent) -> None:
+        if not activity.active:
+            return
+
+        read_updates()
+        activity.record(event)
+        if event.kind == "model" and log_mode == "Model prompt":
+            scroll_logs(None)
+
+        app.invalidate()
+
+    def dispatch_activity(loop: asyncio.AbstractEventLoop, event: ActivityEvent) -> None:
+        try:
+            loop.call_soon_threadsafe(record_activity, event)
+
+        except RuntimeError:
+            if not loop.is_closed():
+                raise
+
     async def reply(message: str) -> None:
         nonlocal busy, visible_bottom
         animation = app.create_background_task(animate_loader())
+        loop = asyncio.get_running_loop()
+        read_updates()
+        activity.start()
+        started = monotonic()
+        failed = True
         try:
-            transcript.append(await asyncio.to_thread(chat_response, message))
-            logger.info(TURN_END_MESSAGE)
+            with observe_activity(partial(dispatch_activity, loop)):
+                result = await asyncio.to_thread(chat_response, message)
+
+            transcript.append(result)
+            failed = not isinstance(result, Panel)
 
         except Exception as error:
+            logger.error("Terminal turn failed (%s)", type(error).__name__)
             app.exit(exception=error)
 
         finally:
+            read_updates()
+            activity.finish(monotonic() - started, failed)
+            logger.info(TURN_END_MESSAGE)
             animation.cancel()
             visible_bottom = None
             busy = False
             app.invalidate()
 
-    def show_live_logs() -> None:
-        nonlocal log_task
+    def collect_logs(lines: list[str]) -> None:
+        log_lines.extend(lines)
+        activity.read_logs(lines)
 
-        log_lines.clear()
+    def log_view() -> tuple[str, tuple[Text | str, ...]]:
+        if log_mode == "Raw logs":
+            return log_mode, tuple(log_lines)
+
+        if log_mode == "Model prompt":
+            return log_mode, activity.prompt_records()
+
+        return log_mode, activity.records()
+
+    def select_log_mode(mode: str) -> None:
+        nonlocal log_mode, visible_bottom
+        log_mode = mode
         scroll_logs(None)
-        log_task = app.create_background_task(follow_log_panel(run_file, log_lines, app.invalidate))
+        visible_bottom = None
 
     def submit(buffer: Buffer) -> bool:
-        nonlocal busy, visible_bottom, log_task
+        nonlocal busy, visible_bottom
         message = buffer.text
         command = message.strip().lower()
 
         if command in {"exit", "quit"}:
             app.exit()
         elif command == "/logs":
-            if log_task is None:
-                show_live_logs()
-            else:
-                log_task.cancel()
-                log_task = None
-                logger.debug("Live log pane hidden")
-
-            visible_bottom = None
+            select_log_mode("Hidden" if log_mode == "Activity" else "Activity")
+        elif command == "/logs raw":
+            select_log_mode("Activity" if log_mode == "Raw logs" else "Raw logs")
+        elif command == "/prompt":
+            select_log_mode("Activity" if log_mode == "Model prompt" else "Model prompt")
         elif command in COMMANDS:
             if command == "/clear":
                 transcript.clear()
                 render_transcript.cache_clear()
+                activity.rows.clear()
+                activity.clear_prompt()
+                scroll_logs(None)
 
             transcript.append(run_command(command))
             visible_bottom = None
@@ -254,7 +300,7 @@ def run_interactive() -> None:
 
     def status() -> list[tuple[str, str]]:
         if busy:
-            return [("class:thinking", f" {loader.render(monotonic())}")]
+            return [("class:thinking", f" {loader.render(monotonic())}  ·  F2 model prompt")]
 
         return [("class:help", f" {COMMAND_HELP}  ·  PgUp/PgDn to scroll  ·  Ctrl+C to exit")]
 
@@ -298,8 +344,12 @@ def run_interactive() -> None:
         transcript_window.vertical_scroll = next_page
         visible_bottom = None if next_page == last_page else next_page + info.window_height - 1
 
-    @keys.add("s-pageup", filter=Condition(lambda: log_task is not None))
-    @keys.add("s-pagedown", filter=Condition(lambda: log_task is not None))
+    @keys.add("f2")
+    def toggle_model_prompt(event: KeyPressEvent) -> None:
+        select_log_mode("Activity" if log_mode == "Model prompt" else "Model prompt")
+
+    @keys.add("s-pageup", filter=Condition(lambda: log_mode != "Hidden"))
+    @keys.add("s-pagedown", filter=Condition(lambda: log_mode != "Hidden"))
     def scroll_log_pane(event: KeyPressEvent) -> None:
         scroll_logs(-1 if event.key_sequence[-1].key == Keys.ShiftPageUp else 1)
 
@@ -315,7 +365,8 @@ def run_interactive() -> None:
     log_panel, scroll_logs = create_log_panel(
         run_file,
         log_lines,
-        lambda: app.output.get_size().columns - chat_width() - LOG_DIVIDER_WIDTH
+        lambda: app.output.get_size().columns - chat_width() - LOG_DIVIDER_WIDTH,
+        log_view
     )
     log_pane = ConditionalContainer(
         VSplit(
@@ -324,7 +375,7 @@ def run_interactive() -> None:
                 log_panel,
             ]
         ),
-        filter=Condition(lambda: log_task is not None),
+        filter=Condition(lambda: log_mode != "Hidden"),
     )
     app = Application(
         layout=Layout(
@@ -351,9 +402,12 @@ def run_interactive() -> None:
         ),
         full_screen=True,
     )
-    with patch_stdout():
+    def start_log_follow() -> None:
+        app.create_background_task(follow_log_panel(read_updates, app.invalidate))
+
+    with open_log_tail(run_file, collect_logs) as read_updates, patch_stdout():
         try:
-            app.run(pre_run=show_live_logs)
+            app.run(pre_run=start_log_follow)
 
         except (EOFError, KeyboardInterrupt):
             logger.debug("Full-screen terminal input ended")
@@ -371,6 +425,7 @@ def run_inline() -> None:
     )
 
     stop_logs = None
+    activity = ActivityTimeline()
     try:
         while True:
             try:
@@ -386,24 +441,36 @@ def run_inline() -> None:
                 break
             if not command:
                 continue
-            if command == "/logs":
+            if command in {"/logs", "/logs raw"}:
                 if stop_logs is None:
                     console.print(Text(f"Live logs · /logs to hide\nFile: {run_file}"))
-                    stop_logs = start_log_stream(run_file, lambda lines: console.print(format_log_lines(lines)))
+                    show_raw = command == "/logs raw"
+                    stop_logs = start_log_stream(
+                        run_file, lambda lines: console.print(format_log_lines(lines, show_raw))
+                    )
                 else:
                     stop_logs()
                     stop_logs = None
 
                 continue
 
+            if command == "/prompt":
+                console.print(Text("\n").join(activity.prompt_records()))
+                continue
+
             if command in COMMANDS:
-                if command == "/clear" and console.is_terminal:
-                    console.clear()
+                if command == "/clear":
+                    activity.clear_prompt()
+                    if console.is_terminal:
+                        console.clear()
 
                 console.print(run_command(command))
                 continue
 
-            with console.status(f"[bold cyan]{WORKING_TEXT}[/bold cyan]", spinner="dots"):
+            with (
+                console.status(f"[bold cyan]{WORKING_TEXT}[/bold cyan]", spinner="dots"),
+                observe_activity(activity.record)
+            ):
                 response = chat_response(user_input)
 
             console.print(response)
@@ -417,7 +484,9 @@ def main() -> None:
     from services.local_model_runner import stop_model
     from services.logger import attach_haystack_logging, logger
 
-    haystack_logger = attach_haystack_logging(logger, enable_content_tracing=False, include_console=False)
+    haystack_logger = attach_haystack_logging(
+        logger, enable_content_tracing=False, include_console=False, tracer=ActivityTracer()
+    )
     try:
         model_key = get_router_agent().MODEL_KEY
         haystack_logger.info("Router chat started with %s", model_key)
