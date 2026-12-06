@@ -9,7 +9,7 @@ from flask import Response, stream_with_context
 from haystack import tracing
 from haystack.tracing.logging_tracer import LoggingTracer
 
-LOG_PATH = Path("logs")
+LOG_PATH = Path(__file__).resolve().parents[1] / "logs"
 LOG_LEVEL = logging.INFO
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -28,7 +28,7 @@ INTERVAL_SECONDS = 2.0
 def setup_logger(
     name: str,
     level: int = LOG_LEVEL,
-    log_path: Path = LOG_PATH,
+    log_path: Path = LOG_PATH
 ) -> tuple[logging.Logger, Path]:
     """Configure and return a logger with console and per-run file handlers."""
     logger = logging.getLogger(name)
@@ -44,11 +44,16 @@ def setup_logger(
     console_handler.setFormatter(formatter)
     logger.addHandler(console_handler)
 
-    log_path.mkdir(parents=True, exist_ok=True)
     run_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
     run_file = log_path / f"{name}_{run_id}.log"
+    try:
+        log_path.mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(filename=run_file, encoding="utf-8")
 
-    file_handler = logging.FileHandler(filename=run_file, encoding="utf-8")
+    except OSError:
+        logger.exception("Could not create run log at %s", run_file)
+        raise
+
     file_handler.setLevel(level)
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
@@ -58,7 +63,7 @@ def setup_logger(
 
 def silence_noisy_loggers(
     logger_names: tuple[str, ...] = NOISY_LOGGERS,
-    level: int = logging.WARNING,
+    level: int = logging.WARNING
 ) -> None:
     """Lower log verbosity on verbose HTTP/client libraries."""
     for logger_name in logger_names:
@@ -68,10 +73,9 @@ def silence_noisy_loggers(
 def attach_haystack_logging(
     app_logger: logging.Logger,
     level: int = LOG_LEVEL,
-    enable_content_tracing: bool = True,
+    enable_content_tracing: bool = False,
     noisy_level: int = logging.WARNING,
-    *,
-    include_console: bool = True,
+    include_console: bool = True
 ) -> logging.Logger:
     """Route Haystack, pipeline, and tracer logs into app_logger's handlers."""
     haystack_logger = logging.getLogger("haystack")
@@ -137,7 +141,7 @@ class QueueLogHandler(logging.Handler):
 def attach_stream_handler(
     logger: logging.Logger,
     level: int = LOG_LEVEL,
-    max_history: int = MAX_HISTORY,
+    max_history: int = MAX_HISTORY
 ) -> QueueLogHandler:
     """Attach a QueueLogHandler to logger so SSE clients receive log lines."""
     formatter = logging.Formatter(fmt=LOG_FORMAT, datefmt=DATE_FORMAT)
@@ -153,7 +157,7 @@ def attach_stream_handler(
 # --- Integration with App Logger, Haystack, and SSE Stream ---
 logger, run_file = setup_logger(name="my_service")
 log_handler = attach_stream_handler(logger)
-attach_haystack_logging(logger, level=LOG_LEVEL, enable_content_tracing=True)
+attach_haystack_logging(logger, level=LOG_LEVEL)
 
 _stop_event = threading.Event()
 _worker_thread: threading.Thread | None = None
@@ -185,16 +189,19 @@ def start_background_job(interval_seconds: float = INTERVAL_SECONDS) -> None:
         daemon=True,
     )
     _worker_thread.start()
+    logger.debug("Background log worker started")
 
 
 def stop_background_job() -> None:
     """Signal the background worker thread to stop."""
     _stop_event.set()
+    logger.debug("Background log worker asked to stop")
 
 
 def stream_logs() -> Response:
     """Return a Flask SSE Response streaming historical and live log lines."""
     history, q = log_handler.subscribe()
+    logger.debug("Log stream subscriber connected")
 
     @stream_with_context
     def event_stream():
@@ -213,6 +220,7 @@ def stream_logs() -> Response:
             pass
         finally:
             log_handler.unsubscribe(q)
+            logger.debug("Log stream subscriber disconnected")
 
     return Response(
         event_stream(),

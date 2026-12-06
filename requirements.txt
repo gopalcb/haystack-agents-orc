@@ -1,7 +1,10 @@
 Flask
 haystack-ai>=3.5,<4
+markdownify
 mlx-lm; sys_platform == "darwin" and platform_machine == "arm64"
 openai
 prompt-toolkit>=3,<4
+PyYAML
+requests
 rich
 sqlite-utils

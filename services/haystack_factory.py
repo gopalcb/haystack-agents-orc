@@ -4,21 +4,18 @@ from pathlib import Path
 import re
 from typing import Any
 
-from haystack import Pipeline, component, tracing
+from haystack import Pipeline, component
 from haystack.components.agents import Agent
+from haystack.components.agents.state import State
 from haystack.components.generators.chat import OpenAIChatGenerator
 from haystack.dataclasses import ChatMessage
-from haystack.logging import configure_logging
+from haystack.hooks import hook
 from haystack.tools import AgentTool, Tool, tool
-from haystack.tracing.logging_tracer import LoggingTracer
 from haystack.utils import Secret
 
 from .local_model_runner import BASE_URL, MODELS_DIR
 
-configure_logging(propagate=False)
-logging.getLogger("haystack").setLevel(logging.INFO)
-tracing.tracer.is_content_tracing_enabled = True
-tracing.enable_tracing(LoggingTracer())
+logger = logging.getLogger(f"haystack.{__name__}")
 
 
 MODELS = {
@@ -53,8 +50,16 @@ def load_system_context(context_filenames: list[str]) -> str:
     """Read Markdown instructions, excluding any leading frontmatter."""
     sections = []
     for filename in context_filenames:
-        content = (CONTEXT_BASE_PATH / filename).read_text(encoding="utf-8-sig")
+        try:
+            content = (CONTEXT_BASE_PATH / filename).read_text(encoding="utf-8-sig")
+
+        except (OSError, UnicodeError):
+            logger.exception("Could not load system context %s", filename)
+            raise
+
         sections.append(_FRONTMATTER.sub("", content, count=1).strip())
+
+    logger.debug("Loaded %d system context file(s)", len(sections))
 
     return "\n\n---\n\n".join(section for section in sections if section)
 
@@ -64,7 +69,9 @@ def get_model_context_window(model_key: str) -> int | None:
     config_path = Path(MODELS[model_key]["DIR"]) / model_key / "config.json"
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as error:
+        logger.warning("Could not read the context limit for %s (%s)", model_key, type(error).__name__)
+
         return None
 
     if isinstance(config, dict):
@@ -73,6 +80,8 @@ def get_model_context_window(model_key: str) -> int | None:
                 limit = section.get("max_position_embeddings")
                 if type(limit) is int and limit > 0:
                     return limit
+
+    logger.debug("Model %s has no context limit in its configuration", model_key)
 
     return None
 
@@ -107,8 +116,28 @@ def build_chat_generator(model_key: str, generation_kwargs: dict = None) -> Open
         generation_kwargs=generation_kwargs,
         timeout=TIMEOUT
     )
+    logger.debug("Configured chat generator for %s", model_key)
 
     return chat_generator
+
+
+@hook
+def log_pending_tool_calls(state: State) -> None:
+    """Log requested tool names before execution."""
+    for call in state.data["messages"][-1].tool_calls:
+        logger.info("Agent requested tool %s", call.tool_name)
+
+
+@hook
+def log_tool_failures(state: State) -> None:
+    """Record tool invocation failures without logging the result contents."""
+    for message in reversed(state.data["messages"]):
+        if not message.is_from("tool"):
+            break
+
+        for result in message.tool_call_results:
+            if result.error:
+                logger.warning("Agent tool %s failed", result.origin.tool_name)
 
 
 def create_agent(
@@ -116,8 +145,7 @@ def create_agent(
     context_filenames: list[str],
     tool_list: list[Tool],
     gen_kwargs: dict = None,
-    *,
-    exit_conditions: list[str] | None = None,
+    exit_conditions: list[str] | None = None
 ) -> Agent:
     cfg = MODELS[model_key]
 
@@ -138,7 +166,9 @@ def create_agent(
         exit_conditions=exit_conditions,
         max_agent_steps=DEFAULT_MAX_STEPS,
         tool_concurrency_limit=DEFAULT_TCL,
+        hooks={"before_tool": [log_pending_tool_calls], "after_tool": [log_tool_failures]},
     )
+    logger.debug("Configured agent for %s with %d tool(s)", model_key, len(tool_list))
 
     return agent
 
@@ -149,6 +179,7 @@ def create_agent_as_tool(tool_name: str, tool_description: str, agent: Agent) ->
         name=tool_name,
         description=tool_description,
     )
+    logger.debug("Wrapped agent as tool %s", tool_name)
 
     return agent_tool
 
@@ -159,7 +190,14 @@ def run_turn(agent: Agent, session_id: str, user_message: str, use_history: bool
     history = SESSIONS.get(session_id, []) if use_history else []
     turn_messages = [*history, ChatMessage.from_user(user_message)]
 
-    result = agent.run(messages=turn_messages)
+    logger.debug("Running direct agent turn with %d history message(s)", len(history))
+    try:
+        result = agent.run(messages=turn_messages)
+
+    except Exception:
+        logger.exception("Direct agent turn failed")
+        raise
+
     SESSIONS[session_id] = result.get("messages", turn_messages)
 
     upsert(
@@ -172,6 +210,8 @@ def run_turn(agent: Agent, session_id: str, user_message: str, use_history: bool
     )
 
     last_msg = result.get("last_message")
+    logger.debug("Stored direct agent turn")
+
     return last_msg.text if last_msg and last_msg.text else ""
 
 
@@ -193,6 +233,8 @@ def create_pipeline(components: dict, connections: list) -> Pipeline:
 
     for sender, receiver in connections:
         pipeline.connect(sender, receiver)
+
+    logger.debug("Built pipeline with %d component(s) and %d connection(s)", len(components), len(connections))
 
     return pipeline
 

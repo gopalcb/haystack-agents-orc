@@ -1,5 +1,6 @@
 import errno
 import http.client
+import logging
 import socket
 import subprocess
 import sys
@@ -16,15 +17,17 @@ MODELS_DIR = Path("/Users/gb/models")
 HOST = "127.0.0.1"
 BASE_URL = f"http://{HOST}:{PORT}/v1"
 STARTUP_TIMEOUT = 120
+logger = logging.getLogger(f"haystack.{__name__}")
 
 _lock = RLock()
 _process: subprocess.Popen | None = None
 _model: Path | None = None
 
 
-def ensure_model_server(model: str | Path, *, output: TextIO | None = None) -> None:
+def ensure_model_server(model: str | Path, output: TextIO | None = None) -> None:
     """Reuse a healthy MLX endpoint or start the requested model."""
     if _server_is_healthy(timeout=1):
+        logger.debug("Reusing healthy MLX server at %s", BASE_URL)
 
         return
 
@@ -34,30 +37,37 @@ def ensure_model_server(model: str | Path, *, output: TextIO | None = None) -> N
     except OSError as error:
         # A server from another terminal may have started after the health check.
         if error.errno != errno.EADDRINUSE or not _server_is_healthy(timeout=1):
+            logger.debug("Could not start an MLX server at %s (errno=%s)", BASE_URL, error.errno)
             raise
+
+        logger.info("Reusing the MLX server that became ready at %s", BASE_URL)
 
 
 def run_model(
-    model: str | Path, terminate_existing: bool = False, *, output: TextIO | None = None
+    model: str | Path, terminate_existing: bool = False, output: TextIO | None = None
 ) -> subprocess.Popen:
     """Start or reuse a local MLX model. Replacing it requires terminate_existing."""
     global _process, _model
 
     model_path = (MODELS_DIR / Path(model).expanduser()).resolve()
     if not (model_path / "config.json").is_file():
+        logger.error("MLX model configuration is missing for %s", model_path.name)
         raise FileNotFoundError(f"No MLX model config found in {model_path}")
 
     with _lock:
         if _process is not None and _process.poll() is None:
             if _model == model_path:
+                logger.debug("Reusing managed MLX model %s", model_path.name)
 
                 return _process
 
             if not terminate_existing:
+                logger.warning("MLX server already has a different managed model")
                 raise RuntimeError(f"Model {_model} is already running on {BASE_URL}")
 
             stop_model()
 
+        logger.info("Starting MLX model %s at %s", model_path.name, BASE_URL)
         # An existing listener could answer the new server's health check.
         with socket.socket() as port_check:
             port_check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -66,6 +76,7 @@ def run_model(
         _process = subprocess.Popen(
             [
                 str(python_executable),
+                "-u",
                 "-m",
                 "mlx_lm.server",
                 "--model",
@@ -85,8 +96,11 @@ def run_model(
             _wait_until_ready(_process, model_path)
 
         except BaseException:
+            logger.exception("MLX model %s did not start", model_path.name)
             stop_model()
             raise
+
+        logger.info("MLX model %s is ready", model_path.name)
 
         return _process
 
@@ -97,11 +111,13 @@ def stop_model() -> None:
 
     with _lock:
         if _process is not None and _process.poll() is None:
+            logger.info("Stopping managed MLX server")
             _process.terminate()
             try:
                 _process.wait(timeout=5)
 
             except subprocess.TimeoutExpired:
+                logger.warning("MLX server did not stop in time; terminating it")
                 _process.kill()
                 _process.wait()
 
@@ -131,7 +147,8 @@ def _server_is_healthy(timeout: float) -> bool:
 
         return connection.getresponse().status == 200
 
-    except (OSError, http.client.HTTPException):
+    except (OSError, http.client.HTTPException) as error:
+        logger.debug("MLX health probe did not succeed (%s)", type(error).__name__)
 
         return False
 

@@ -18,12 +18,14 @@ def create_chat_session(pipeline: Pipeline) -> ChatSessionFunctions:
     """Return functions to chat, reset the session, and read its token usage."""
     history: list[ChatMessage] = []
     context_tokens_used: int | None = None
+    logger.debug("Created chat session")
 
     def reset() -> None:
         nonlocal history, context_tokens_used
 
         history = []
         context_tokens_used = None
+        logger.info("Conversation history cleared")
 
     def get_context_tokens_used() -> int | None:
         return context_tokens_used
@@ -32,14 +34,17 @@ def create_chat_session(pipeline: Pipeline) -> ChatSessionFunctions:
         nonlocal history, context_tokens_used
 
         turn_history = history
+        logger.info("Chat turn started with %d history message(s)", len(turn_history))
         try:
             result = pipeline.run(data={"turn": {"message": message, "history": turn_history}})["agent"]
 
         except PipelineRuntimeError as error:
-            logger.error("Chat pipeline failed: %s", error)
-            if isinstance(error.__cause__, APIError):
-                raise error.__cause__
+            cause = error.__cause__
+            if isinstance(cause, APIError):
+                logger.error("Model request failed during chat turn (%s)", type(cause).__name__)
+                raise cause
 
+            logger.exception("Chat pipeline failed")
             raise
 
         exit_reason = result.get("exit_reason")
@@ -73,7 +78,11 @@ def create_chat_session(pipeline: Pipeline) -> ChatSessionFunctions:
             context_tokens_used = total
 
         if exit_reason == "max_agent_steps":
+            logger.warning("Chat turn reached the maximum number of agent steps")
+
             return "Agent stopped after reaching maximum retry attempts."
+
+        logger.info("Chat turn finished (%s, tools=%s)", exit_reason, result.get("tool_call_counts", {}))
 
         return result["last_message"].text or "Done."
 

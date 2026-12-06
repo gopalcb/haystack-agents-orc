@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+launcher=$(realpath "$0")
+project_root=$(dirname "$launcher")
+python="$project_root/.venv/bin/python"
+
+if [ ! -x "$python" ]; then
+    printf 'Project Python is missing. From %s, run:\n' "$project_root" >&2
+    printf '  python3 -m venv .venv\n  .venv/bin/python -m pip install -r requirements.txt\n' >&2
+    exit 1
+fi
+
+exec "$python" "$project_root/chat-interface/terminal-ui/chat_cli.py" "$@"

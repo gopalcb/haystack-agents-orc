@@ -11,7 +11,7 @@
 
 1. Make the factory importable, register `Qwen3.5-4B-MLX-4bit`, and load context files from the project's `system-context` directory.
 2. Use the factory to build a Haystack pipeline with the SQLite agent configured with `sqlite-ops-instructions.md`. Register `run_query` and `reset_conversation` as tools and add guidance for when to reset.
-3. Keep `sqlite-agents/agent.py` focused on wiring `turn.messages` to `agent.messages` and registering the SQLite query and reset tools. Let `create_chat_session` in `services/chat_session.py` provide the functions that handle turns, history, resets, and token usage for the CLI.
+3. Keep `agents/sqlite-agent/agent.py` focused on wiring `turn.messages` to `agent.messages` and registering the SQLite query and reset tools. Let `create_chat_session` in `services/chat_session.py` provide the functions that handle turns, history, resets, and token usage for the CLI.
 4. Verify pipeline wiring, context loading, SQLite queries, conversation reset, and the existing CLI entry point. Exercise the MLX endpoint if the runtime is available.
 
 ## Verification commands
@@ -19,11 +19,11 @@
 Run from the repository root with the dependencies in `requirements.txt` installed.
 
 ```sh
-python -m unittest discover -s sqlite-agents -v
+.venv/bin/python -m unittest discover -s agents/sqlite-agent -v
 ```
 
 The interactive CLI also needs `prompt-toolkit` and `rich`. It starts or reuses the local MLX server on port 8080 when you send the first chat message.
 
 ```sh
-python sqlite-agents/chat_cli.py
+./chat
 ```

@@ -15,6 +15,15 @@ CREATE TABLE IF NOT EXISTS local_apps (
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+You will also handle a small `user` table for storing current user details.
+Create the table forst if does not exist. If user ask to updare the table, complete that.
+CREATE TABLE IF NOT EXISTS user (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
 Rules:
 - entry_name: If user does not provide one, invent a short descriptive name.
 - api_url: Required. If missing, ask the user before inserting.
@@ -22,3 +31,6 @@ Rules:
 - app_location: Optional.
 - notes: If user does not provide notes, write a brief helpful note yourself.
 - Always show output in table format when returning results from SELECT queries.
+
+- In the `user` table, username is mandatory.
+- When you work, you must check every time if username is present and must ask user to provide a name is missing. Do not complete any request without a valid username found in the user table.

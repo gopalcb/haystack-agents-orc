@@ -12,6 +12,9 @@ wheels/
 # Runtime logs
 logs/*.log
 
+# Web crawler output
+/agents/web-search-agent/web-data/
+
 # SQLite databases and their sidecar files
 data/*.db
 data/*.db-*
