@@ -14,6 +14,7 @@ logs/*.log
 
 # Web crawler output
 /agents/web-search-agent/web-data/
+/agents/tech-article-writer-agent/generated-articles/
 
 # SQLite databases and their sidecar files
 data/*.db

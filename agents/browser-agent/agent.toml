@@ -1,0 +1,5 @@
+description = "Navigate and interact with an authorized web UI through Playwright MCP."
+context_files = ["instructions.md"]
+model_key = "Qwen3.5-9B-4bit"
+max_agent_steps = 20
+routable = false

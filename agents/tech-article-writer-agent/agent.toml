@@ -1,0 +1,6 @@
+description = "Research a technical topic, write a cited Markdown article, and save it locally."
+context_files = ["instructions.md"]
+tools = []
+model_key = "Qwen3.5-9B-4bit"
+max_agent_steps = 1
+workflow = true

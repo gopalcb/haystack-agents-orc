@@ -137,7 +137,7 @@ def chat_response(message: str) -> Panel | Text:
             ensure_model_server(model_key, output=output)
 
     except (OSError, RuntimeError) as error:
-        logger.error("MLX startup failed for %s at %s: %s", model_key, BASE_URL, error)
+        logger.exception("MLX startup failed for %s at %s: %s", model_key, BASE_URL, error)
 
         return Text(f"Could not start {model_key} at {BASE_URL}. {error}\nSee /logs for details.", style="red")
 
@@ -145,10 +145,19 @@ def chat_response(message: str) -> Panel | Text:
         response = chat(message)
 
     except APIConnectionError as error:
+        logger.exception("Model request to %s failed", BASE_URL)
+
         return Text(f"Model request to {BASE_URL} failed. {error}\nSee /logs for details.", style="red")
 
     except APIError as error:
-        return Text(f"Model request failed: {error}", style="red")
+        logger.exception("Model request failed")
+
+        return Text(f"Model request failed: {error}\nSee /logs for details.", style="red")
+
+    except Exception as error:
+        logger.exception("Chat turn failed")
+
+        return Text(f"{type(error).__name__}: {error}\nSee /logs for details.", style="red")
 
     return response_panel(response)
 
@@ -232,8 +241,8 @@ def run_interactive() -> None:
             failed = not isinstance(result, Panel)
 
         except Exception as error:
-            logger.error("Terminal turn failed (%s)", type(error).__name__)
-            app.exit(exception=error)
+            logger.exception("Terminal turn failed")
+            transcript.append(Text(f"{type(error).__name__}: {error}\nSee /logs for details.", style="red"))
 
         finally:
             read_updates()
@@ -487,10 +496,18 @@ def main() -> None:
     haystack_logger = attach_haystack_logging(
         logger, enable_content_tracing=False, include_console=False, tracer=ActivityTracer()
     )
+    interactive = sys.stdin.isatty() and sys.stdout.isatty() and not console.is_dumb_terminal
+    inline_errors = None
+    if not interactive:
+        inline_errors = logging.StreamHandler()
+        inline_errors.setLevel(logging.ERROR)
+        inline_errors.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+        haystack_logger.addHandler(inline_errors)
+
     try:
         model_key = get_router_agent().MODEL_KEY
         haystack_logger.info("Router chat started with %s", model_key)
-        if sys.stdin.isatty() and sys.stdout.isatty() and not console.is_dumb_terminal:
+        if interactive:
             run_interactive()
         else:
             run_inline()
@@ -500,6 +517,10 @@ def main() -> None:
         raise
 
     finally:
+        if inline_errors is not None:
+            haystack_logger.removeHandler(inline_errors)
+            inline_errors.close()
+
         stop_model()
         haystack_logger.info("Terminal chat closed")
 

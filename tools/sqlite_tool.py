@@ -31,7 +31,7 @@ def get_latest_username() -> str | None:
 
 
 def run_query(query: Annotated[str, "Valid SQLite SQL query to execute."]) -> str:
-    """Execute a SQLite query on data/data.db and return rows or an error message."""
+    """Execute a statement on data/data.db and return rows, a write result, or a structured error."""
     logger.info("SQLite query started")
     try:
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -59,4 +59,16 @@ def run_query(query: Annotated[str, "Valid SQLite SQL query to execute."]) -> st
         logger.warning("SQLite query failed (%s)", reason)
         set_tool_outcome(reason, failed=True)
 
-        return f"Error: {error}"
+        message = str(error)
+        category = "database operation failed"
+        for prefix, label in (
+            ("no such table:", "missing table"),
+            ("no such column:", "missing column"),
+            ("table ", "table definition or column mismatch"),
+            ("near ", "possible SQL syntax error"),
+        ):
+            if message.startswith(prefix):
+                category = label
+                break
+
+        return json.dumps({"error": message, "code": reason, "category": category})

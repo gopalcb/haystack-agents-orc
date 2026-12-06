@@ -1,5 +1,5 @@
 from collections import deque
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from importlib import import_module
 from io import StringIO
 import json
@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from haystack import tracing
+from haystack import component, tracing
 from haystack.dataclasses import ChatMessage, ToolCall
 from prompt_toolkit.formatted_text import fragment_list_to_text
 from rich.console import Console
@@ -18,7 +18,7 @@ from rich.panel import Panel
 
 from services.chat_activity import ActivityEvent, ActivityTracer, observe_activity
 from services.chat_session import create_chat_session
-from services import local_model_runner
+from services import haystack_factory, local_model_runner
 from tools import sqlite_tool
 
 
@@ -39,7 +39,7 @@ class SQLiteAgentTest(unittest.TestCase):
             ):
                 result = sqlite_tool.run_query(query)
 
-        self.assertTrue(result.startswith("Error:"))
+        self.assertEqual(json.loads(result)["category"], "missing table")
         log_output = "\n".join(diagnostics.output)
         self.assertIn("SQLite query failed (SQLITE_ERROR)", log_output)
         self.assertNotIn("private_missing_table", log_output)
@@ -71,6 +71,43 @@ class SQLiteAgentTest(unittest.TestCase):
         tool_result = next(message.tool_call_result for message in messages if message.is_from("tool"))
         self.assertEqual(json.loads(tool_result.result), [{"answer": 42}])
 
+    def test_sqlite_diagnoses_once_with_isolated_context(self) -> None:
+        chat, _, _ = create_chat_session(sqlite_agent.pipeline)
+        agent = sqlite_agent.pipeline.get_component("agent")
+        query = "SELECT value FROM private_missing_table"
+        calls = [
+            ToolCall(tool_name="run_query", arguments={"query": query}, id=call_id)
+            for call_id in ("first", "second")
+        ]
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(sqlite_tool, "DB_PATH", Path(directory) / "test.db"),
+            patch.object(agent.chat_generator, "run") as sqlite_model,
+            patch.object(haystack_factory.OpenAIChatGenerator, "run", autospec=True) as diagnosis_model,
+            self.assertLogs("haystack", level="WARNING") as diagnostics,
+        ):
+            component.output_types(replies=list[ChatMessage])(diagnosis_model)
+            diagnosis_model.return_value = {"replies": [ChatMessage.from_assistant("Check that the table exists.")]}
+            sqlite_model.side_effect = [
+                {"replies": [ChatMessage.from_assistant(tool_calls=[calls[0]])]},
+                {"replies": [ChatMessage.from_assistant(tool_calls=[calls[1]])]},
+                {"replies": [ChatMessage.from_assistant("The table could not be found.")]},
+            ]
+            self.assertEqual(chat("Inspect the database for my private request."), "The table could not be found.")
+
+        diagnosis_model.assert_called_once()
+        request = diagnosis_model.call_args.kwargs
+        self.assertFalse(request.get("tools"))
+        self.assertEqual(len(request["messages"]), 2)
+        self.assertIn("Diagnose the supplied tool failure", request["messages"][0].text)
+        self.assertEqual(json.loads(request["messages"][1].text), {
+            "tool": "run_query", "code": "SQLITE_ERROR", "category": "missing table"
+        })
+        self.assertNotIn(query, "\n".join(diagnostics.output))
+        results = [message.tool_call_result for message in sqlite_model.call_args.kwargs["messages"] if message.is_from("tool")]
+        self.assertEqual(json.loads(results[0].result)["diagnosis"], "Check that the table exists.")
+        self.assertNotIn("diagnosis", json.loads(results[1].result))
+
 
 class RouterAgentTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -81,6 +118,15 @@ class RouterAgentTest(unittest.TestCase):
         router = self.router_agent.pipeline.get_component("agent")
         self.generator = self.enterContext(patch.object(router.chat_generator, "run"))
         self.ensure_model_server = self.enterContext(patch.object(local_model_runner, "ensure_model_server"))
+
+    def test_registry_exposes_tools_before_building_specialists(self) -> None:
+        with patch.object(haystack_factory, "load_system_context") as load_context:
+            tools = haystack_factory.load_registered_agent_tools()
+
+        self.assertCountEqual(
+            [tool.name for tool in tools], ["reset_conversation", "sqlite_agent", "github_agent", "tech_article_writer_agent"]
+        )
+        load_context.assert_not_called()
 
     def test_cli_delegates_database_requests_to_the_registered_agent(self) -> None:
         prompt = "Execute SELECT 42 AS answer"
@@ -100,11 +146,14 @@ class RouterAgentTest(unittest.TestCase):
             db_path = Path(directory) / "test.db"
             with (
                 patch.object(sqlite_tool, "DB_PATH", db_path),
-                patch("services.haystack_factory.OpenAIChatGenerator.run") as generator,
+                patch.object(haystack_factory, "load_system_context", wraps=haystack_factory.load_system_context) as context,
+                patch("services.haystack_factory.OpenAIChatGenerator.run", autospec=True) as generator,
                 patch.object(tracing.tracer, "actual_tracer", ActivityTracer()),
                 observe_activity(activity.append),
                 self.assertLogs("haystack", level="INFO") as turn_logs,
             ):
+                # The specialist's generator is constructed inside this patch.
+                component.output_types(replies=list[ChatMessage])(generator)
                 generator.side_effect = [
                     {"replies": [ChatMessage.from_assistant(tool_calls=[query])]},
                     {"replies": [ChatMessage.from_assistant("SQLite returned 42.")]},
@@ -114,6 +163,8 @@ class RouterAgentTest(unittest.TestCase):
                 self.assertEqual(chat_cli.chat("What was the answer?"), "Still 42.")
 
         self.assertEqual(generator.call_count, 2)
+        context.assert_called_once_with(["sqlite-ops-instructions.md"], "sqlite-agent")
+        self.assertEqual([tool.name for tool in generator.call_args.kwargs["tools"]], ["run_query", "reset_conversation"])
         log_output = "\n".join(turn_logs.output)
         self.assertIn("Agent requested tool sqlite_agent", log_output)
         self.assertIn("Agent requested tool run_query", log_output)
@@ -205,11 +256,29 @@ class RouterAgentTest(unittest.TestCase):
         self.assertIn("Port is unavailable", failure.plain)
         self.assertIn("See /logs", failure.plain)
         self.assertIn("MLX startup failed", logs.output[0])
+        self.assertIn("Traceback (most recent call last):", logs.output[0])
         self.generator.assert_not_called()
 
         self.assertIsInstance(chat_cli.chat_response("Second request"), Panel)
         self.assertEqual(self.ensure_model_server.call_args.args, (self.router_agent.MODEL_KEY,))
         self.generator.assert_called_once()
+
+    def test_inline_cli_shows_error_traceback_without_enabling_logs(self) -> None:
+        self.ensure_model_server.side_effect = [OSError("Port is unavailable"), None]
+        self.generator.return_value = {"replies": [ChatMessage.from_assistant("Ready")]}
+        output = StringIO()
+        errors = StringIO()
+        with (
+            patch("sys.stdin", StringIO("First request\nSecond request\nquit\n")),
+            patch.object(chat_cli, "console", Console(file=output, color_system=None)),
+            redirect_stdout(output),
+            redirect_stderr(errors),
+        ):
+            chat_cli.main()
+
+        self.assertIn("Traceback (most recent call last):", errors.getvalue())
+        self.assertIn("OSError: Port is unavailable", errors.getvalue())
+        self.assertIn("Ready", output.getvalue())
 
 
 class LocalModelStartupTest(unittest.TestCase):
@@ -226,6 +295,35 @@ class LocalModelStartupTest(unittest.TestCase):
 
 
 class TerminalLogStreamTest(unittest.TestCase):
+    def test_activity_keeps_chained_tracebacks_across_log_batches(self) -> None:
+        timeline = terminal_logs.ActivityTimeline()
+        timeline.start()
+        timeline.record(ActivityEvent("model_done"))
+        timeline.read_logs([
+            "2026-12-05 22:56:33 | ERROR | haystack.writer:10 | Article workflow failed",
+            "Traceback (most recent call last):",
+            '  File "writer.py", line 10, in run',
+        ])
+        original_trace = timeline.records()[-1]
+        timeline.read_logs([
+            "ValueError: No readable technical references",
+            "",
+            "The above exception was the direct cause of the following exception:",
+            "",
+            "Traceback (most recent call last):",
+            '  File "pipeline.py", line 20, in run',
+            "PipelineRuntimeError: Failed in research",
+            '127.0.0.1 - - [05/Dec/2026 22:56:33] "POST /v1/chat/completions HTTP/1.1" 200 -',
+        ])
+
+        trace = timeline.records()[-1]
+        self.assertIsNot(original_trace, trace)
+        self.assertIn('File "writer.py", line 10', trace.plain)
+        self.assertIn("ValueError: No readable technical references", trace.plain)
+        self.assertIn("PipelineRuntimeError: Failed in research", trace.plain)
+        self.assertNotIn("POST", trace.plain)
+        self.assertEqual(timeline.errors, 1)
+
     def test_activity_updates_progress_and_preserves_prompt_roles(self) -> None:
         timeline = terminal_logs.ActivityTimeline()
         timeline.start()

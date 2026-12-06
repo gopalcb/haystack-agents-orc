@@ -1,17 +1,25 @@
+from asyncio import to_thread
+from importlib import import_module
 import json
 import logging
 from pathlib import Path
 import re
+import tomllib
 from typing import Any
 
-from haystack import Pipeline, component
+from haystack import Pipeline, component, tracing
 from haystack.components.agents import Agent
 from haystack.components.agents.state import State
 from haystack.components.generators.chat import OpenAIChatGenerator
+from haystack.core.serialization import default_from_dict, default_to_dict
 from haystack.dataclasses import ChatMessage
-from haystack.hooks import hook
-from haystack.tools import AgentTool, Tool, tool
+from haystack.hooks import Hook, hook
+from haystack.tools import AgentTool, ComponentTool, Tool, tool
+from haystack.tools.agent_tool import agent_result_to_string
 from haystack.utils import Secret
+
+from tools.cli_tool import run_cli
+from tools.sqlite_tool import run_query
 
 from .chat_activity import publish_model_prompt
 from .local_model_runner import BASE_URL, MODELS_DIR
@@ -39,22 +47,58 @@ TIMEOUT = 60.0
 
 DEFAULT_MAX_STEPS = 15
 DEFAULT_TCL = 1
+DEFAULT_MODEL_KEY = "Qwen3.5-4B-MLX-4bit"
 
-CONTEXT_BASE_PATH = Path(__file__).resolve().parents[1] / "system-context"
+AGENTS_PATH = Path(__file__).resolve().parents[1] / "agents"
+
+DELEGATION_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "messages": {
+            "type": "array",
+            "description": "Exactly one user message containing the delegated task.",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "role": {"type": "string", "enum": ["user"]},
+                    "content": {"type": "string"},
+                },
+                "required": ["role", "content"],
+            },
+        },
+    },
+    "required": ["messages"],
+}
 _FRONTMATTER = re.compile(r"\A---[ \t]*\n.*?^---[ \t]*(?:\n|$)", re.MULTILINE | re.DOTALL)
 
 # In-memory session store: session_id -> list[ChatMessage]
 SESSIONS: dict[str, list[ChatMessage]] = {}
 
 
-def load_system_context(context_filenames: list[str]) -> str:
+def agent_directory(agent_id: str) -> Path:
+    """Resolve a single agent directory within the project's agents directory."""
+    directory = (AGENTS_PATH / agent_id).resolve()
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", agent_id) or directory != AGENTS_PATH / agent_id:
+        raise ValueError("Invalid agent directory")
+
+    return directory
+
+
+def load_system_context(context_filenames: list[str], agent_id: str) -> str:
     """Read Markdown instructions, excluding any leading frontmatter."""
+    directory = agent_directory(agent_id)
     sections = []
     for filename in context_filenames:
         try:
-            content = (CONTEXT_BASE_PATH / filename).read_text(encoding="utf-8-sig")
+            path = (directory / filename).resolve()
+            if not path.is_relative_to(directory):
+                raise ValueError("Context file must be inside its agent directory")
 
-        except (OSError, UnicodeError):
+            content = path.read_text(encoding="utf-8-sig")
+
+        except (OSError, ValueError):
             logger.exception("Could not load system context %s", filename)
             raise
 
@@ -152,7 +196,10 @@ def create_agent(
     context_filenames: list[str],
     tool_list: list[Tool],
     gen_kwargs: dict = None,
-    exit_conditions: list[str] | None = None
+    exit_conditions: list[str] | None = None,
+    max_agent_steps: int = DEFAULT_MAX_STEPS,
+    agent_id: str = "router-agent",
+    error_agent: str | None = None
 ) -> Agent:
     cfg = MODELS[model_key]
 
@@ -160,6 +207,12 @@ def create_agent(
         gen_kwargs = {
             "tool_choice": cfg["TOOL_CHOICE"]
         }
+
+    after_tool: list[Hook] = [log_tool_failures]
+    state_schema = None
+    if error_agent is not None:
+        after_tool.append(ErrorDiagnosisHook(error_agent))
+        state_schema = {"diagnosis_attempted": {"type": bool}}
 
     agent = Agent(
         chat_generator=OpenAIChatGenerator(
@@ -169,14 +222,15 @@ def create_agent(
             generation_kwargs=gen_kwargs,
         ),
         tools=tool_list,
-        system_prompt=load_system_context(context_filenames),
+        system_prompt=load_system_context(context_filenames, agent_id),
+        state_schema=state_schema,
         exit_conditions=exit_conditions,
-        max_agent_steps=DEFAULT_MAX_STEPS,
+        max_agent_steps=max_agent_steps,
         tool_concurrency_limit=DEFAULT_TCL,
         hooks={
             "before_llm": [show_model_prompt],
             "before_tool": [log_pending_tool_calls],
-            "after_tool": [log_tool_failures],
+            "after_tool": after_tool,
         },
     )
     logger.debug("Configured agent for %s with %d tool(s)", model_key, len(tool_list))
@@ -268,3 +322,167 @@ def request_conversation_reset() -> str:
 
 
 reset_conversation_tool = tool(request_conversation_reset, name="reset_conversation")
+PROFILE_TOOLS = {"run_query": tool(run_query), "run_cli": tool(run_cli), "reset_conversation": reset_conversation_tool}
+
+
+def load_agent_profile(agent_id: str) -> dict[str, Any]:
+    """Read one TOML profile without opening its prompt files."""
+    try:
+        directory = agent_directory(agent_id)
+        path = (directory / "agent.toml").resolve()
+        if not path.is_relative_to(directory):
+            raise ValueError("Profile must be inside its agent directory")
+
+        with path.open("rb") as file:
+            return tomllib.load(file)
+
+    except (OSError, ValueError):
+        logger.exception("Could not read the profile for %s", agent_id)
+        raise
+
+
+def create_registered_agent(agent_id: str, profile: dict[str, Any]) -> Agent:
+    """Build a specialist using only the tools assigned in its registry entry."""
+    try:
+        tool_names = profile.get("tools", [])
+        selected_tools = []
+        for name in tool_names:
+            selected_tools.append(PROFILE_TOOLS[name])
+
+        exit_conditions = ["text"]
+        if reset_conversation_tool.name in tool_names:
+            exit_conditions.append(reset_conversation_tool.name)
+
+        return create_agent(
+            model_key=profile.get("model_key", DEFAULT_MODEL_KEY),
+            context_filenames=profile["context_files"],
+            tool_list=selected_tools,
+            exit_conditions=exit_conditions,
+            max_agent_steps=profile.get("max_agent_steps", DEFAULT_MAX_STEPS),
+            agent_id=agent_id,
+            error_agent=profile.get("error_agent")
+        )
+
+    except (OSError, KeyError, TypeError, ValueError):
+        logger.exception("Could not build registered specialist %s", agent_id)
+        raise
+
+
+class ErrorDiagnosisHook:
+    """Add one private diagnosis to a failed SQLite call per parent run."""
+
+    def __init__(self, agent_id: str) -> None:
+        self.agent_id = agent_id
+
+    def _diagnose(self, failure: dict[str, str]) -> str:
+        profile = load_agent_profile(self.agent_id)
+        if profile.get("tools") or profile.get("routable", True) or profile.get("error_agent"):
+            raise ValueError("An error agent must be private, tool-free, and unable to delegate")
+
+        task = json.dumps({"tool": "run_query", "code": failure["code"], "category": failure["category"]})
+        tags = {"haystack.tool.name": self.agent_id.replace("-", "_")}
+        with tracing.tracer.trace("haystack.agent.step.tool", tags=tags):
+            agent = create_registered_agent(self.agent_id, {**profile, "max_agent_steps": 1})
+            result = agent.run(messages=[ChatMessage.from_user(task)], generation_kwargs={"max_tokens": 256})
+            reply = result["last_message"].text or ""
+
+        return " ".join(reply.split())[:400]
+
+    def run(self, state: State) -> None:
+        if state.get("diagnosis_attempted"):
+            return
+
+        messages = state.data["messages"]
+        for index in range(len(messages) - 1, -1, -1):
+            message = messages[index]
+            if not message.is_from("tool"):
+                break
+
+            result = message.tool_call_result
+            if result is None or result.origin.tool_name != "run_query" or not isinstance(result.result, str):
+                continue
+
+            # Successful reads are JSON arrays and writes are plain text.
+            if not result.result.startswith("{"):
+                continue
+
+            state.set("diagnosis_attempted", True)
+            failure = json.loads(result.result)
+            try:
+                diagnosis = self._diagnose(failure)
+                if diagnosis:
+                    failure["diagnosis"] = diagnosis
+
+            except Exception as error:
+                logger.warning("Tool diagnosis unavailable (%s)", type(error).__name__)
+
+            messages[index] = ChatMessage.from_tool(
+                tool_result=json.dumps(failure), origin=result.origin, error=True, meta=message.meta
+            )
+
+            return
+
+    async def run_async(self, state: State) -> None:
+        await to_thread(self.run, state)
+
+    def to_dict(self) -> dict[str, Any]:
+        return default_to_dict(self, agent_id=self.agent_id)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ErrorDiagnosisHook":
+        return default_from_dict(cls, data)
+
+
+@component
+class RegisteredAgent:
+    """Adapt a registry profile to a tool without constructing the specialist eagerly."""
+
+    def __init__(self, agent_id: str, profile: dict[str, Any]) -> None:
+        self.agent_id = agent_id
+        self.profile = profile
+
+    def _task(self, messages: list[ChatMessage]) -> str:
+        if len(messages) != 1 or not messages[0].is_from("user") or not messages[0].text:
+            raise ValueError("A specialist requires one user message with the task")
+
+        return messages[0].text
+
+    @component.output_types(last_message=ChatMessage, exit_reason=str)
+    def run(self, messages: list[ChatMessage]) -> dict[str, Any]:
+        task = self._task(messages)
+        if self.profile.get("workflow"):
+            workflow = import_module(f"agents.{self.agent_id}.agent")
+
+            return workflow.run_workflow(task, self.profile)
+
+        return create_registered_agent(self.agent_id, self.profile).run(messages=messages)
+
+    @component.output_types(last_message=ChatMessage, exit_reason=str)
+    async def run_async(self, messages: list[ChatMessage]) -> dict[str, Any]:
+        if self.profile.get("workflow"):
+            return await to_thread(self.run, messages)
+
+        self._task(messages)
+
+        return await create_registered_agent(self.agent_id, self.profile).run_async(messages=messages)
+
+
+def load_registered_agent_tools() -> list[Tool]:
+    """Expose routing tools whose specialists are built only when called."""
+    tools = [reset_conversation_tool]
+    for path in sorted(AGENTS_PATH.glob("*/agent.toml")):
+        agent_id = path.parent.name
+        profile = load_agent_profile(agent_id)
+        if not profile.get("routable", True):
+            continue
+
+        tools.append(ComponentTool(
+            component=RegisteredAgent(agent_id, profile),
+            name=agent_id.replace("-", "_"),
+            description=profile["description"],
+            parameters=DELEGATION_PARAMETERS,
+            outputs_to_string={"handler": agent_result_to_string}
+        ))
+        logger.info("Router registered specialist %s", agent_id)
+
+    return tools

@@ -1,16 +1,20 @@
 from datetime import UTC, datetime
+from ipaddress import ip_address
 import logging
 from pathlib import Path
+from socket import SOCK_STREAM, getaddrinfo
 from tempfile import mkdtemp
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
-from markdownify import markdownify
+from bs4 import BeautifulSoup
+from markdownify import MarkdownConverter
 import requests
 import yaml
 
 
 AGENT_DIR = Path(__file__).resolve().parent
 logger = logging.getLogger(__name__)
+MAX_PAGE_BYTES = 2_000_000
 
 
 def load_target_urls(config_path: Path) -> list[str]:
@@ -31,19 +35,64 @@ def load_target_urls(config_path: Path) -> list[str]:
     return urls
 
 
-def crawl_page(session: requests.Session, url: str) -> str:
+def _public_response(session: requests.Session, url: str) -> requests.Response:
+    """Follow bounded redirects across public HTTP(S) destinations."""
+    for _ in range(5):
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.port not in {None, 80, 443}
+            or any(character.isspace() for character in url)
+        ):
+            raise ValueError("Expected a public HTTP(S) URL")
+
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        addresses = getaddrinfo(parsed.hostname, port, type=SOCK_STREAM)
+        if not addresses or any(not ip_address(entry[4][0]).is_global for entry in addresses):
+            raise ValueError("Expected a public web address")
+
+        response = session.get(url, timeout=(5, 12), stream=True, allow_redirects=False)
+        if not response.is_redirect:
+            return response
+
+        with response:
+            url = urljoin(url, response.headers["Location"])
+
+    raise ValueError("Too many redirects while crawling")
+
+
+def crawl_page(session: requests.Session, url: str, public_only: bool = False) -> str:
     """Fetch one page and return Markdown with its source URL."""
-    response = session.get(url, timeout=30)
-    response.raise_for_status()
-    content_type = response.headers.get("Content-Type", "").lower()
-    media_type = content_type.split(";", 1)[0].strip()
-    if media_type not in {"", "text/html", "application/xhtml+xml"}:
-        raise ValueError(f"Expected HTML, received {media_type}")
+    response = _public_response(session, url) if public_only else session.get(url, timeout=30)
+    with response:
+        response.raise_for_status()
+        content_type = response.headers.get("Content-Type", "").lower()
+        media_type = content_type.split(";", 1)[0].strip()
+        if media_type not in {"", "text/html", "application/xhtml+xml"}:
+            raise ValueError(f"Expected HTML, received {media_type}")
 
-    html = response.text if "charset=" in content_type else response.content
-    markdown = markdownify(html, heading_style="ATX").strip()
+        if public_only:
+            data = bytearray()
+            for chunk in response.iter_content(chunk_size=65536):
+                data.extend(chunk)
+                if len(data) > MAX_PAGE_BYTES:
+                    raise ValueError("Crawled page exceeds the size limit")
 
-    return f"Source: <{response.url}>\n\n{markdown}\n"
+            html = bytes(data)
+        else:
+            html = response.content
+
+        encoding = response.encoding if "charset=" in content_type else None
+        page = BeautifulSoup(html, "html.parser", from_encoding=encoding)
+        for element in reversed(page.select("script, style, nav, footer, aside, noscript")):
+            element.decompose()
+
+        content = page.select_one("article, main, [role=main]") or page.body or page
+        markdown = MarkdownConverter(heading_style="ATX").convert_soup(content).strip()
+
+        return f"Source: <{response.url}>\n\n{markdown}\n"
 
 
 def main() -> int:

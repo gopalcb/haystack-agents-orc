@@ -47,7 +47,7 @@ DIGITS = re.compile(r"\d+")
 QUOTED_TEXT = re.compile(r'''"(?:\\.|[^"\\])*"|(?<!\w)'(?:\\.|[^'\\])*'(?!\w)''')
 PUNCTUATION_COLORS = {"|": "bright_blue", "-": "yellow", ".": "bright_black"}
 MLX_PROGRESS = re.compile(r"Prompt processing progress: (\d+)/(\d+)$")
-FAILED_HTTP = re.compile(r'^\S+ - - \[.+?\] "[^"]+" ([45]\d\d)\b')
+HTTP_ACCESS = re.compile(r'^\S+ - - \[.+?\] "[^"]+" (\d{3})\b')
 PROMPT_CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 AGENT_LABELS = {"router": "Router", "sqlite_agent": "SQLite agent", "github_agent": "GitHub agent"}
 ALERT_LEVELS = {"WARNING", "WARN", "ERROR", "CRITICAL", "FATAL"}
@@ -131,6 +131,7 @@ class ActivityTimeline:
         self.sqlite_calls = 0
         self.warnings = 0
         self.errors = 0
+        self.traceback_key: object | None = None
         self.prompt: tuple[str, tuple[ChatMessage, ...]] | None = None
         self.prompt_details: tuple[Text, ...] | None = None
 
@@ -218,6 +219,19 @@ class ActivityTimeline:
             header = LOG_PREFIX.match(line)
             body = line[header.end():] if header else line
             count = MLX_PROGRESS.fullmatch(body)
+            access = HTTP_ACCESS.match(body)
+            if header or count or access:
+                self.traceback_key = None
+            elif line.lstrip(" +").startswith(("Traceback (most recent call last):", "Exception Group Traceback")):
+                if self.traceback_key is None:
+                    self.traceback_key = object()
+
+            if self.traceback_key is not None:
+                previous = self.rows.get(self.traceback_key)
+                trace = previous.copy().append("\n") if isinstance(previous, Text) else Text(style="red")
+                self.add_row(trace.append(line), self.traceback_key)
+                continue
+
             if count and self.model_active:
                 done, total = map(int, count.groups())
                 self.progress = Text(f"  MLX · Preparing prompt {done}/{total}", style="dim cyan") if done < total else None
@@ -233,8 +247,8 @@ class ActivityTimeline:
                         self.warnings += 1
                     else:
                         self.errors += 1
-            elif failure := FAILED_HTTP.match(body):
-                self.add_row(format_log_line(f"ERROR MLX HTTP {failure[1]}"))
+            elif access and int(access[1]) >= 400:
+                self.add_row(format_log_line(f"ERROR MLX HTTP {access[1]}"))
                 if self.active:
                     self.errors += 1
 
@@ -253,7 +267,7 @@ class ActivityTimeline:
         return self.prompt_details
 
 
-def _read_recent_lines(stream: BinaryIO, limit: int = RECENT_LOG_LIMIT) -> list[str]:
+def _read_recent_lines(stream: BinaryIO, limit: int | None = RECENT_LOG_LIMIT) -> list[str]:
     lines: deque[str] = deque(maxlen=limit)
     while line := stream.readline():
         if not line.endswith(b"\n"):
@@ -331,7 +345,7 @@ def open_log_tail(path: Path, on_lines: Callable[[list[str]], None]) -> Iterator
             return False
 
         try:
-            lines = _read_recent_lines(stream, LOG_PANE_HISTORY_LIMIT)
+            lines = _read_recent_lines(stream, limit=None)
 
         except OSError as error:
             logger.warning("Full-screen log read failed for %s: %s", path, error)

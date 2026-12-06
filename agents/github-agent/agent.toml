@@ -1,0 +1,3 @@
+description = "Handle GitHub pull and push requests for a local Git repository, including repository path and push confirmation."
+context_files = ["github-instructions.md"]
+tools = ["run_cli", "reset_conversation"]
