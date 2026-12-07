@@ -5,18 +5,20 @@
 ### `chat-interface/terminal-ui/simple_chat_cli.py`
 
 - `format_error` formats a failed turn and includes the path to its session log.
-- `run_interactive` pins the prompt box and transcript to the bottom of the terminal.
+- `run_interactive` pins the prompt box to the bottom of the terminal, aligns the transcript with its inner edges, and sets the blinking underline cursor.
   - `render_transcript` renders the conversation at the current terminal width.
   - `transcript_cursor` anchors the transcript at the latest line or the current scroll position.
+  - `append_frontier_logs` drains queued progress messages into the transcript in order.
   - `animate` refreshes the screen while a turn is running.
-  - `reply` rebuilds the pipeline after a model change, then calls the shared runtime and displays its result or error.
+  - `reply` rebuilds the pipeline after a model change, then calls the shared runtime and appends the result or error and a divider.
   - `show` appends a transcript entry and scrolls to the latest output.
   - `clear_view` resets the transcript and its render cache.
   - `set_busy` updates input and progress state.
   - `update_model_panel` refreshes the picker in the transcript area.
   - `open_models` opens the shared picker.
   - `submit` dispatches commands and starts turns for prompts.
-  - `working_status` renders the spinner and most recent frontier message above the prompt box.
+  - `working_status` renders the spinner above the prompt box.
+  - `restore_cursor_blink` reasserts the blinking underline after a terminal redraw.
   - `exit_chat` exits on Ctrl+C or Ctrl+D with an empty prompt.
   - `scroll_transcript` pages through earlier and later turns.
 - `run_piped` dispatches commands and submits prompts from standard input. Its `clear_view` clears an attached terminal.
