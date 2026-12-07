@@ -14,7 +14,7 @@ from botocore.exceptions import ClientError
 
 from config import TURN_DIR, load_silo_config, save_json
 
-logger = logging.getLogger(f"haystack.{__name__}")
+logger = logging.getLogger(f"[silo_storage]")
 
 
 SILO_CONFIG = load_silo_config()
@@ -152,6 +152,7 @@ def read_data(bucket_name: str, partition_path: str = "") -> dict[str, Any]:
 
 
 def upload_log_file_silo_bucket(file_path: str | Path) -> None:
+    logger.info(f"[frontier-log] Saving agent run logging to silo: {file_path}")
     save_data(BUCKET_NAME, SILO_CONFIG["logs_prefix"], {
         "data_type": "file",
         "value": file_path
@@ -168,5 +169,7 @@ def upload_turn_file_silo_bucket(file_path: str | Path) -> None:
 def write_turn(record: dict) -> None:
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     path = TURN_DIR / f"{timestamp}_{record['id']}.json"
+
+    logger.info(f"[frontier-log] Saving agent turn output to silo: {path}")
     save_json(path, record)
     upload_turn_file_silo_bucket(path)

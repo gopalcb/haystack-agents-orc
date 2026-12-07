@@ -6,7 +6,7 @@ import logging
 from haystack import Pipeline
 from haystack.dataclasses import ChatMessage
 
-logger = logging.getLogger("app.agent_runtime")
+logger = logging.getLogger("[agent_runtime]")
 
 
 @dataclass
@@ -58,22 +58,26 @@ class SessionRuntime:
 def invoke_runtime(message: str, runtime_wrapper: RuntimeWrapper) -> RuntimeWrapper:
     try:
         if not runtime_wrapper:
+            logger.error("[frontier-log] Missing RuntimeWrapper")
             raise ValueError("RuntimeWrapper must be provided")
 
         if runtime_wrapper.runtime is None:
+            logger.info("[frontier-log] Loading main-agent workflow")
             from .haystack_factory import main_agent_pipeline
             runtime_wrapper.runtime = SessionRuntime(main_agent_pipeline())
 
         session_id = runtime_wrapper.session_id or uuid.uuid4().hex
-        logger.info(f"Using session_id: {session_id}")
+        logger.info(f"\n[frontier-log] Turn session: '{session_id}'\n")
 
         session_id, reply = runtime_wrapper.runtime.run_turn(message, session_id)
 
         runtime_wrapper.session_id = session_id
         runtime_wrapper.message = message
         runtime_wrapper.reply = reply
+        logger.info("[frontier-log] Workflow execution complete")
+
         return runtime_wrapper
 
     except Exception as e:
-        logger.exception("Error during runtime invocation")
+        logger.exception(f"\n[frontier-log] System error running workflow: \n {e}\n")
         raise e

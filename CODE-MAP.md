@@ -2,19 +2,24 @@
 
 ## Simplified chat CLI
 
-### `chat-interface/chat-cli/chat_cli.py`
+### `chat-interface/terminal-ui/simple_chat_cli.py`
 
 - `format_error` formats a failed turn and includes the path to its session log.
 - `run_interactive` pins the prompt box and transcript to the bottom of the terminal.
   - `render_transcript` renders the conversation at the current terminal width.
   - `transcript_cursor` anchors the transcript at the latest line or the current scroll position.
   - `animate` refreshes the screen while a turn is running.
-  - `reply` calls the shared runtime and displays its result or error.
-  - `submit` appends a nonblank prompt and starts its turn.
+  - `reply` rebuilds the pipeline after a model change, then calls the shared runtime and displays its result or error.
+  - `show` appends a transcript entry and scrolls to the latest output.
+  - `clear_view` resets the transcript and its render cache.
+  - `set_busy` updates input and progress state.
+  - `update_model_panel` refreshes the picker in the transcript area.
+  - `open_models` opens the shared picker.
+  - `submit` dispatches commands and starts turns for prompts.
   - `working_status` renders the spinner above the prompt box.
   - `exit_chat` exits on Ctrl+C or Ctrl+D with an empty prompt.
   - `scroll_transcript` pages through earlier and later turns.
-- `run_piped` reads prompts from standard input and prints replies.
+- `run_piped` dispatches commands and submits prompts from standard input. Its `clear_view` clears an attached terminal.
 - `main` opens the session log and selects the interactive or piped mode.
 
 ## Configuration and entry points
@@ -23,7 +28,7 @@
 - `config.py` defines project paths. `load_model_config` reads the saved runner, `load_silo_config` reads archive settings, and `save_json` writes a JSON record.
 - Root `config.json` optionally sets the terminal username. Root `model-config.json` stores the active runner and API model. Root `silo.json` configures the archive endpoint, bucket, prefixes, and credentials.
 - `model-runner-machine-map.json` records a machine and model inventory. `chat-interface/terminal-ui/model_data.json` supplies the terminal picker catalog and runner settings.
-- `agents/agents.json` defines the main agent and its registered specialists. `tools/tools.json` records tool schemas.
+- `agents/agents.json` defines the main agent and its registered specialists. `tools/tools.yaml` documents the registered Python tools `run_query` and `run_cli` as lists of named parameters.
 
 ## Full terminal UI
 
@@ -54,7 +59,7 @@
 - `storage-and-analytics/logger.py` manages standalone run logs. `setup_logger` opens the log and attaches handlers, `silence_noisy_loggers` reduces client log levels, and `attach_haystack_logging` shares handlers and configures tracing. `QueueLogHandler.__init__` initializes bounded history, `emit` stores and broadcasts records, `subscribe` opens a stream, `recent` reads history, and `unsubscribe` removes a stream.
 - In the logger, `attach_stream_handler` adds the queue handler, `start_run_log` opens or reuses a log, and `finish_run_log` closes and uploads it. `_background_job` emits sample records, `start_background_job` and `stop_background_job` manage the worker, and `stream_logs` wraps its nested `event_stream` SSE generator.
 - `storage-and-analytics/silo_storage.py` manages archive objects. `DataPayload` describes upload inputs, `_s3_client` caches the client, and `_normalize_prefix` canonicalizes partitions. `create_bucket` ensures a bucket exists, `create_partition` writes its prefix marker, `save_data` uploads a file or JSON, `list_buckets` lists bucket names, and `read_data` reads objects under a prefix. `upload_log_file_silo_bucket` and `upload_turn_file_silo_bucket` upload one file to its configured prefix. `write_turn` saves and uploads one turn.
-- `tools/tool_mappings.py` maps tool names to Haystack tools. `tools/cli_tool.py` defines `run_cli` to run a command and collect its result. `tools/sqlite_tool.py` defines `get_latest_username` to read the last stored username and `run_query` to execute one SQLite statement.
+- `tools/tool_mappings.py` maps tool names to Haystack tools. `tools/cli_tool.py` defines `run_cli` to run a command and collect its result. `tools/sqlite_tool.py` defines `run_query` to execute one SQLite statement.
 
 ## Agent modules and instructions
 

@@ -5,30 +5,14 @@ build/
 dist/
 wheels/
 *.egg-info
-
-# Virtual environments
 .venv
 
 # Runtime archives
 /.runtime/
-logs/*.log
+/logs/
 /storage-and-analytics/logs/
 /storage-and-analytics/turns/
+/old.backup/
 
-# Generated captures, crawls, and articles
-/agents/web-search-agent/web-data/
-/agents/tech-article-writer-agent/generated-articles/
-/agents/playwright-agent/page-resources/
-
-# SQLite databases and their sidecar files
-data/*.db
-data/*.db-*
-
-# Machine-specific model API configuration
-/model-config.json
+/data/
 /config.json
-/config/model-config.json
-/config/silo-credentials.json
-
-# OpenSSH control socket for the ASUS model runner
-/data/.asus-model-ssh

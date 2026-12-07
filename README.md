@@ -25,6 +25,8 @@ Chat uses the Mac’s existing OpenSSH credentials to start the ASUS server. The
 
 The full-screen view gives chat the left 60% and the session log the right 40%. New log lines appear at the bottom. Use PgUp and PgDn for chat, or Shift+PgUp and Shift+PgDn to scroll the right pane.
 
+Run `.venv/bin/python chat-interface/terminal-ui/simple_chat_cli.py` for a single chat pane with the same commands.
+
 Each launch creates `.runtime/<session-id>/run.log` for runtime records, Haystack logs, and managed MLX output. Conversation history lives in memory and `/clear` resets it.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the pipeline, tools, and database layout.

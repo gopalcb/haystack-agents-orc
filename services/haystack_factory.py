@@ -21,7 +21,7 @@ from tools.tool_mappings import AGENT_TOOLS
 from config import AGENTS_DIR, load_model_config
 
 
-logger = logging.getLogger(f"haystack.{__name__}")
+logger = logging.getLogger(f"[agent_factory]")
 
 TOOL_CHOICE = "auto"
 TIMEOUT = 60.0
@@ -85,7 +85,9 @@ class RegisteredAgent:
         if len(messages) != 1 or not messages[0].is_from("user") or not messages[0].text:
             raise ValueError("A specialist requires one user message with the task")
 
-        return messages[0].text
+        msg = messages[0].text
+        logger.info(f"[frontier-log] _task - agent_id: {self.agent_id} - {msg}")
+        return msg
 
     @component.output_types(last_message=ChatMessage, exit_reason=str)
     def run(self, messages: list[ChatMessage]) -> dict[str, Any]:
@@ -93,16 +95,22 @@ class RegisteredAgent:
         if self.profile.get("workflow"):
             workflow = import_module(f"agents.{self.agent_id}.agent")
 
+            logger.info(f"[frontier-log] run_workflow - agent_id: {self.agent_id}")
             return workflow.run_workflow(task, self.profile)
 
+        logger.info(f"[frontier-log] run(messages=messages) - agent_id: {self.agent_id}")
         return create_agent(self.profile, list(AGENT_TOOLS.values())).run(messages=messages)
 
     @component.output_types(last_message=ChatMessage, exit_reason=str)
     async def run_async(self, messages: list[ChatMessage]) -> dict[str, Any]:
+        logger.info(f"[frontier-log] run_async - agent_id: {self.agent_id}")
+
         if self.profile.get("workflow"):
+            logger.info(f"[frontier-log] await to_thread - agent_id: {self.agent_id}")
             return await to_thread(self.run, messages)
 
         self._task(messages)
+        logger.info(f"[frontier-log] await run_async(messages=messages) - agent_id: {self.agent_id}")
         return await create_agent(self.profile, list(AGENT_TOOLS.values())).run_async(messages=messages)
 
 
@@ -173,6 +181,7 @@ def build_agent_tools() -> dict[str, Tool]:
 
 def load_agent_tools() -> list[Tool]:
     tools = []
+    logger.info(f"\t[frontier-log] Loading agent context and tools...")
 
     agent_mappings = load_agent_profiles()
     for agent_id, profile in agent_mappings.items():
@@ -192,11 +201,15 @@ def load_agent_tools() -> list[Tool]:
 
 def create_chat_generator(profile: AgentProfile, generation_kwargs: dict = {}) -> OpenAIChatGenerator:
     api_base_url = profile.get("api_base_url")
-    model = profile.get("model_key")
+    model = profile.get("model_key") or DEFAULT_MODEL_KEY
     if not api_base_url:
         model_config = load_model_config()
         api_base_url = model_config["api_base_url"]
         model = model or model_config["api_model"]
+
+    logger.info(f"\t[frontier-log] API base url: {api_base_url}")
+    logger.info(f"\t[frontier-log] LLM Model: {model}")
+    logger.info(f"\t[frontier-log] Model context window: 12000")
 
     generation_kwargs = {
         "tool_choice": "auto",
@@ -204,7 +217,7 @@ def create_chat_generator(profile: AgentProfile, generation_kwargs: dict = {}) -
     }
 
     return OpenAIChatGenerator(
-        model=model or DEFAULT_MODEL_KEY,
+        model=model,
         api_base_url=api_base_url,
         api_key=Secret.from_token("mlx"),
         generation_kwargs=generation_kwargs,
@@ -217,6 +230,8 @@ def create_agent(profile: dict[str, Any], tools: list[Tool]) -> Agent:
     context = build_context(profile)  # CHANGED: include loaded documents and skills
     max_agent_steps = profile.get("max_agent_steps", DEFAULT_MAX_STEPS)
     exit_conditions = ["text"]
+
+    logger.info(f"\n[frontier-log] Creating agent: '{profile['agent_id']}'...")
 
     return Agent(
         chat_generator=create_chat_generator(profile),

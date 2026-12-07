@@ -5,29 +5,11 @@ from pathlib import Path
 import sqlite3
 from typing import Annotated
 
-from services import PROJECT_ROOT
+from services import PROJECT_ROOT, DATA_DIR
 
 
-DB_PATH = PROJECT_ROOT / "data" / "data.db"
+DB_PATH = DATA_DIR / "data.db"
 logger = logging.getLogger(f"haystack.{__name__}")
-
-
-def get_latest_username() -> str | None:
-    """Read the most recently inserted nonblank username from the agent database."""
-    try:
-        if not DB_PATH.is_file():
-            return None
-
-        uri = DB_PATH.resolve().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as conn:
-            for (username,) in conn.execute('SELECT username FROM "user" ORDER BY rowid DESC'):
-                if isinstance(username, str) and username.strip():
-                    return username.strip()
-
-    except (OSError, sqlite3.Error) as error:
-        logger.debug("SQLite username lookup unavailable (%s)", getattr(error, "sqlite_errorname", type(error).__name__))
-
-    return None
 
 
 def run_query(

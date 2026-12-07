@@ -22,7 +22,7 @@ import config as project_config
 from config import load_model_config
 
 
-logger = logging.getLogger(f"haystack.{__name__}")
+logger = logging.getLogger(f"[model_config]")
 
 
 def _model_config(
@@ -51,18 +51,13 @@ def get_context_window(config: dict[str, Any]) -> int | None:
     config_path = Path(config["api_model"]) / "config.json"
     try:
         metadata = json.loads(config_path.read_text(encoding="utf-8"))
-
     except (OSError, ValueError):
         return None
 
-    if not isinstance(metadata, dict):
-        return None
-
     for section in (metadata.get("text_config"), metadata):
-        if isinstance(section, dict):
-            limit = section.get("max_position_embeddings")
-            if type(limit) is int and limit > 0:
-                return limit
+        limit = section.get("max_position_embeddings")
+        if type(limit) is int and limit > 0:
+            return limit
 
     return None
 
@@ -74,6 +69,7 @@ def save_model_config(config: dict[str, Any]) -> None:
 
 def load_models() -> list[dict[str, Any]]:
     """Read selectable models from the catalog."""
+    logger.info("[frontier-log] Loading models")
     catalog = json.loads(Path(__file__).with_name("model_data.json").read_text(encoding="utf-8"))
     models_dir = Path(catalog["models_directory"]).expanduser()
     models = []
@@ -91,18 +87,23 @@ def activate_config(config: dict[str, Any], log_path: Path) -> None:
     is_local = config["backend"] == "mlx"
     if is_local:
         with log_path.open("a", encoding="utf-8") as output:
+            logger.info(f"[frontier-log] Activating model: {config['model']}")
             activate_model(config["model"], output=output)
     else:
+        logger.info(f"[frontier-log] Running selected model if not already running: {config['model']}")
         run_selected_model_if_not_running(config)
+
+        logger.info(f"[frontier-log] Verifying selected model running: {config['model']}")
         verify_model_running(config)
 
+    logger.info(f"[frontier-log] Saving config for selected model: {config['model']}")
     save_model_config(config)
     if not is_local:
         try:
+            logger.info(f"[frontier-log] Stopping model")
             stop_model()
-
         except OSError:
-            logger.exception("ASUS is active, but the local MLX process could not be stopped")
+            logger.exception("[frontier-log] ASUS is active, but the local MLX process could not be stopped")
 
 
 def configure_inline(console: Console) -> dict[str, Any] | None:

@@ -6,27 +6,89 @@ import queue
 import threading
 import uuid
 
-from boto3.exceptions import S3UploadFailedError
-from botocore.exceptions import BotoCoreError, ClientError
-from flask import Response, stream_with_context
 from haystack import tracing
 from haystack.tracing.logging_tracer import LoggingTracer
 
 from config import LOGS_DIR
-from . import silo_storage
+from frontier_logging import refine_frontier_logging
 
 LOG_LEVEL = logging.INFO
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
-
 NOISY_LOGGERS = ("httpx", "httpcore", "openai", "urllib3")
 
-MAX_HISTORY = 1000
-INTERVAL_SECONDS = 2.0
+
+class FrontierDispatchHandler(logging.Handler):
+    def __init__(self, maxsize: int = 1000) -> None:
+        super().__init__()
+        self._queue: queue.Queue[str | dict | list] = queue.Queue(maxsize=maxsize)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._worker, daemon=True)
+        self._thread.start()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if getattr(record, "_skip_frontier", False):
+            return
+
+        payload: str | dict | list = getattr(record, "frontier_payload", None)
+        if payload is None:
+            payload = record.getMessage()
+
+        try:
+            self._queue.put_nowait(payload)
+        except queue.Full:
+            pass
+
+    def _worker(self) -> None:
+        while not self._stop.is_set() or not self._queue.empty():
+            try:
+                payload = self._queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+
+            try:
+                refine_frontier_logging(payload)
+            except Exception:
+                pass
+            finally:
+                self._queue.task_done()
 
 
-def setup_logger(name: str, level: int = LOG_LEVEL, log_path: Path = LOGS_DIR) -> tuple[logging.Logger, Path]:
-    """Configure and return a logger with console and per-run file handlers."""
+def silence_noisy_loggers(level: int = logging.WARNING) -> None:
+    for logger_name in NOISY_LOGGERS:
+        logging.getLogger(logger_name).setLevel(level)
+
+
+def attach_haystack_logging(
+    app_logger: logging.Logger,
+    level: int = LOG_LEVEL,
+    enable_content_tracing: bool = False,
+    noisy_level: int = logging.WARNING,
+    include_console: bool = True,
+    tracer: LoggingTracer | None = None,
+) -> logging.Logger:
+    haystack_logger = logging.getLogger("haystack")
+    haystack_logger.setLevel(level)
+    haystack_logger.propagate = False
+    haystack_logger.handlers.clear()
+
+    for handler in app_logger.handlers:
+        is_console = isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler)
+        if is_console and not include_console:
+            continue
+        haystack_logger.addHandler(handler)
+
+    silence_noisy_loggers(level=noisy_level)
+    tracing.tracer.is_content_tracing_enabled = enable_content_tracing
+    tracing.enable_tracing(tracer if tracer is not None else LoggingTracer())
+    return haystack_logger
+
+
+def setup_logger(
+    name: str = "my_service",
+    level: int = LOG_LEVEL,
+    log_path: Path = LOGS_DIR,
+) -> tuple[logging.Logger, Path]:
     logger = logging.getLogger(name)
     logger.setLevel(level)
     logger.propagate = False
@@ -44,219 +106,16 @@ def setup_logger(name: str, level: int = LOG_LEVEL, log_path: Path = LOGS_DIR) -
 
     run_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
     run_file = log_path / f"{name}_{run_id}.log"
-    try:
-        log_path.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.FileHandler(filename=run_file, encoding="utf-8")
-        fcntl.flock(file_handler.stream, fcntl.LOCK_EX)
-
-    except OSError:
-        logger.exception("Could not create run log at %s", run_file)
-        raise
-
+    log_path.mkdir(parents=True, exist_ok=True)
+    file_handler = logging.FileHandler(filename=run_file, encoding="utf-8")
+    fcntl.flock(file_handler.stream, fcntl.LOCK_EX)
     file_handler.setLevel(level)
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
 
+    frontier_handler = FrontierDispatchHandler()
+    frontier_handler.setLevel(level)
+    logger.addHandler(frontier_handler)
+
+    attach_haystack_logging(logger, level=level)
     return logger, run_file
-
-
-def silence_noisy_loggers(level: int = logging.WARNING) -> None:
-    logger_names = NOISY_LOGGERS
-    for logger_name in logger_names:
-        logging.getLogger(logger_name).setLevel(level)
-
-
-def attach_haystack_logging(
-    app_logger: logging.Logger,
-    level: int = LOG_LEVEL,
-    enable_content_tracing: bool = False,
-    noisy_level: int = logging.WARNING,
-    include_console: bool = True,
-    tracer: LoggingTracer | None = None
-) -> logging.Logger:
-    haystack_logger = logging.getLogger("haystack")
-    haystack_logger.setLevel(level)
-    haystack_logger.propagate = False
-    haystack_logger.handlers.clear()
-
-    for handler in app_logger.handlers:
-        is_console = isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler)
-        if is_console and not include_console:
-            continue
-
-        haystack_logger.addHandler(handler)
-
-    silence_noisy_loggers(level=noisy_level)
-    tracing.tracer.is_content_tracing_enabled = enable_content_tracing
-    tracing.enable_tracing(tracer if tracer is not None else LoggingTracer())
-    return haystack_logger
-
-
-class QueueLogHandler(logging.Handler):
-    def __init__(self, max_history: int = MAX_HISTORY) -> None:
-        super().__init__()
-        self.history: list[str] = []
-        self.max_history = max_history
-        self.subscribers: list[queue.Queue[str]] = []
-        self._lock = threading.Lock()
-
-    def emit(self, record: logging.LogRecord) -> None:
-        msg = self.format(record)
-
-        with self._lock:
-            self.history.append(msg)
-            if len(self.history) > self.max_history:
-                self.history.pop(0)
-
-            subscribers_snapshot = list(self.subscribers)
-
-        for q in subscribers_snapshot:
-            q.put_nowait(msg)
-
-    def subscribe(self) -> tuple[list[str], queue.Queue[str]]:
-        q: queue.Queue[str] = queue.Queue()
-        with self._lock:
-            snapshot = list(self.history)
-            self.subscribers.append(q)
-
-        return snapshot, q
-
-    def recent(self, limit: int) -> list[str]:
-        """Return up to limit recent entries without subscribing to future logs."""
-        with self._lock:
-            return self.history[-limit:] if limit > 0 else []
-
-    def unsubscribe(self, q: queue.Queue[str]) -> None:
-        with self._lock:
-            if q in self.subscribers:
-                self.subscribers.remove(q)
-
-
-def attach_stream_handler(
-    logger: logging.Logger,
-    level: int = LOG_LEVEL,
-    max_history: int = MAX_HISTORY
-) -> QueueLogHandler:
-    """Attach a QueueLogHandler to logger so SSE clients receive log lines."""
-    formatter = logging.Formatter(fmt=LOG_FORMAT, datefmt=DATE_FORMAT)
-
-    handler = QueueLogHandler(max_history=max_history)
-    handler.setLevel(level)
-    handler.setFormatter(formatter)
-    logger.addHandler(handler)
-
-    return handler
-
-
-# --- Integration with App Logger, Haystack, and SSE Stream ---
-logger = logging.getLogger("my_service")
-run_file: Path | None = None
-log_handler = attach_stream_handler(logger)
-attach_haystack_logging(logger, level=LOG_LEVEL)
-
-
-def start_run_log() -> Path:
-    """Open or reuse the standalone log under the runtime directory."""
-    global run_file, log_handler
-    if run_file is None:
-        _, run_file = setup_logger(logger.name)
-        log_handler = attach_stream_handler(logger)
-        attach_haystack_logging(logger, level=LOG_LEVEL)
-
-    return run_file
-
-
-def finish_run_log() -> None:
-    """Close the live log before publishing and uploading it."""
-    global run_file
-    if run_file is None:
-        return
-
-    completed = run_file
-    run_file = None
-    haystack_logger = logging.getLogger("haystack")
-    try:
-        for handler in logger.handlers[:]:
-            if isinstance(handler, logging.FileHandler):
-                haystack_logger.removeHandler(handler)
-                logger.removeHandler(handler)
-                handler.close()
-                silo_storage.upload_log_file_silo_bucket(completed)
-                return
-
-    except (BotoCoreError, ClientError, OSError, S3UploadFailedError, ValueError) as error:
-        logger.warning("Could not archive run log %s to S3 (%s)", completed.name, type(error).__name__)
-
-
-_stop_event = threading.Event()
-_worker_thread: threading.Thread | None = None
-
-
-def _background_job(interval_seconds: float = INTERVAL_SECONDS) -> None:
-    """Simulated background task that writes logs on an interval."""
-    step = 1
-    path = start_run_log()
-    while not _stop_event.is_set():
-        logger.info("Worker step %d written to %s", step, path.name)
-        if step % 3 == 0:
-            logger.warning("Checkpoint warning at step %d", step)
-
-        step += 1
-        if _stop_event.wait(interval_seconds):
-            break
-
-
-def start_background_job(interval_seconds: float = INTERVAL_SECONDS) -> None:
-    """Start the background worker thread if it is not already running."""
-    global _worker_thread
-    if _worker_thread and _worker_thread.is_alive():
-        return
-
-    _stop_event.clear()
-    _worker_thread = threading.Thread(
-        target=_background_job,
-        args=(interval_seconds,),
-        daemon=True,
-    )
-    _worker_thread.start()
-    logger.debug("Background log worker started")
-
-
-def stop_background_job() -> None:
-    """Signal the background worker thread to stop."""
-    _stop_event.set()
-    logger.debug("Background log worker asked to stop")
-
-
-def stream_logs() -> Response:
-    """Return a Flask SSE Response streaming historical and live log lines."""
-    history, q = log_handler.subscribe()
-    logger.debug("Log stream subscriber connected")
-
-    @stream_with_context
-    def event_stream():
-        try:
-            for line in history:
-                yield f"data: {line}\n\n"
-
-            while True:
-                try:
-                    line = q.get(timeout=1.0)
-                    yield f"data: {line}\n\n"
-                except queue.Empty:
-                    yield ": keep-alive\n\n"
-
-        except GeneratorExit:
-            pass
-        finally:
-            log_handler.unsubscribe(q)
-            logger.debug("Log stream subscriber disconnected")
-
-    return Response(
-        event_stream(),
-        mimetype="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        },
-    )

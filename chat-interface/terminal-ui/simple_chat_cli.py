@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import ExitStack
-from functools import lru_cache
+from functools import lru_cache, partial
 from io import StringIO
 import logging
 from pathlib import Path
@@ -25,13 +25,17 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.widgets import Frame, TextArea
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.panel import Panel
 from rich.spinner import Spinner
 from rich.text import Text
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from config import RUNTIME_DIR
+from command_handler import MODEL_SETUP_REQUIRED, bind_model_picker, handle_command, open_inline_models
+from config import RUNTIME_DIR, load_model_config
+from model_config import ModelPicker
+from remote_model_runner import stop_model
 from services.agent_runtime import RuntimeWrapper, invoke_runtime
 
 
@@ -39,10 +43,12 @@ def format_error(error: Exception, log_path: Path) -> Text:
     return Text(f"{type(error).__name__}: {error}\nSee {log_path} for details.", style="red")
 
 
-def run_interactive(runtime: RuntimeWrapper, console: Console, log_path: Path) -> None:
+def run_interactive(runtime: RuntimeWrapper, console: Console, log_path: Path, picker: ModelPicker) -> None:
     """Keep the transcript and input anchored to the bottom of the terminal."""
     transcript: list[Text | Markdown] = []
     visible_bottom: int | None = None
+    model_panel: Panel | None = None
+    pipeline_config = picker.config
     busy = False
     spinner = Spinner("dots", text="working...")
 
@@ -52,6 +58,9 @@ def run_interactive(runtime: RuntimeWrapper, console: Console, log_path: Path) -
         display = Console(file=output, width=width, force_terminal=True, color_system=console.color_system)
         for entry in transcript[:message_count]:
             display.print(entry)
+
+        if model_panel is not None:
+            display.print(model_panel)
 
         rendered = output.getvalue().rstrip("\n")
 
@@ -69,9 +78,15 @@ def run_interactive(runtime: RuntimeWrapper, console: Console, log_path: Path) -
             await asyncio.sleep(spinner.interval / 1000)
 
     async def reply(message: str) -> None:
-        nonlocal runtime, busy, visible_bottom
+        nonlocal runtime, busy, visible_bottom, pipeline_config
         animation = app.create_background_task(animate())
         try:
+            if runtime.runtime is not None and picker.config != pipeline_config:
+                from services.haystack_factory import main_agent_pipeline
+
+                runtime.runtime.pipeline = await asyncio.to_thread(main_agent_pipeline)
+
+            pipeline_config = picker.config
             runtime = await asyncio.to_thread(invoke_runtime, message, runtime)
 
         except Exception as error:
@@ -86,14 +101,46 @@ def run_interactive(runtime: RuntimeWrapper, console: Console, log_path: Path) -
             busy = False
             app.invalidate()
 
+    def show(entry: Text) -> None:
+        nonlocal visible_bottom
+        transcript.append(entry)
+        visible_bottom = None
+
+    def clear_view() -> None:
+        transcript.clear()
+        render_transcript.cache_clear()
+
+    def set_busy(value: bool) -> None:
+        nonlocal busy
+        busy = value
+        app.invalidate()
+
+    def update_model_panel(panel: Panel | None) -> None:
+        nonlocal model_panel, visible_bottom
+        model_panel = panel
+        visible_bottom = None
+        render_transcript.cache_clear()
+        app.invalidate()
+
+    def open_models() -> None:
+        update_model_panel(picker.open())
+
     def submit(buffer: Buffer) -> bool:
-        nonlocal busy, visible_bottom
+        if busy or picker.visible:
+            return False
+
         message = buffer.text
-        if not busy and message.strip():
-            transcript.append(Text.assemble(("› ", "bold cyan"), message))
-            visible_bottom = None
-            busy = True
-            app.create_background_task(reply(message))
+        update_model_panel(None)
+        outcome = handle_command(message, runtime, picker, show, open_models, clear_view)
+        if outcome == "quit":
+            app.exit()
+        elif outcome == "prompt":
+            if picker.config is None:
+                show(Text(MODEL_SETUP_REQUIRED, style="yellow"))
+            else:
+                show(Text.assemble(("› ", "bold cyan"), message))
+                set_busy(True)
+                app.create_background_task(reply(message))
 
         return False
 
@@ -107,7 +154,7 @@ def run_interactive(runtime: RuntimeWrapper, console: Console, log_path: Path) -
         prompt=" › ",
         history=InMemoryHistory(),
         accept_handler=submit,
-        read_only=Condition(lambda: busy),
+        read_only=Condition(lambda: busy or picker.visible),
     )
     transcript_window = Window(
         FormattedTextControl(
@@ -142,7 +189,7 @@ def run_interactive(runtime: RuntimeWrapper, console: Console, log_path: Path) -
 
     screen = HSplit(
         [
-            ConditionalContainer(transcript_window, filter=Condition(lambda: bool(transcript))),
+            ConditionalContainer(transcript_window, filter=Condition(lambda: bool(transcript) or model_panel is not None)),
             ConditionalContainer(
                 Window(FormattedTextControl(working_status, show_cursor=False), height=1),
                 filter=Condition(lambda: busy),
@@ -161,6 +208,7 @@ def run_interactive(runtime: RuntimeWrapper, console: Console, log_path: Path) -
         }),
         full_screen=True,
     )
+    bind_model_picker(keys, log_path, picker, update_model_panel, set_busy, app.create_background_task)
 
     with patch_stdout():
         app.run()
@@ -169,11 +217,23 @@ def run_interactive(runtime: RuntimeWrapper, console: Console, log_path: Path) -
         console.print(entry)
 
 
-def run_piped(runtime: RuntimeWrapper, console: Console, log_path: Path) -> None:
+def run_piped(runtime: RuntimeWrapper, console: Console, log_path: Path, picker: ModelPicker) -> None:
     """Send each line from standard input through the same chat session."""
+    open_models = partial(open_inline_models, console, log_path, picker, False)
+
+    def clear_view() -> None:
+        if console.is_terminal:
+            console.clear()
+
     while True:
         message = input()
-        if not message.strip():
+        outcome = handle_command(message, runtime, picker, console.print, open_models, clear_view)
+        if outcome == "quit":
+            return
+        if outcome == "handled":
+            continue
+        if picker.config is None:
+            console.print(Text(MODEL_SETUP_REQUIRED, style="yellow"))
             continue
 
         try:
@@ -194,6 +254,13 @@ def main() -> None:
     log_path = session_dir / "run.log"
     runtime = RuntimeWrapper(session_id=session_dir.name)
     console = Console()
+    picker = ModelPicker()
+    try:
+        picker.apply_config(load_model_config())
+
+    except FileNotFoundError:
+        pass
+
     interactive = sys.stdin.isatty() and sys.stdout.isatty() and not console.is_dumb_terminal
 
     with ExitStack() as cleanup:
@@ -207,11 +274,12 @@ def main() -> None:
             logger.addHandler(handler)
             cleanup.callback(logger.removeHandler, handler)
 
+        cleanup.callback(stop_model)
         try:
             if interactive:
-                run_interactive(runtime, console, log_path)
+                run_interactive(runtime, console, log_path, picker)
             else:
-                run_piped(runtime, console, log_path)
+                run_piped(runtime, console, log_path, picker)
 
         except (EOFError, KeyboardInterrupt):
             return

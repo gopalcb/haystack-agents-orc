@@ -1,0 +1,45 @@
+tools:
+  - function:
+      name: run_query
+      description: Validate and execute one approved SQLite statement with optional bound parameters.
+      parameters:
+        - name: query
+          type: string
+          required: true
+          description: Valid SQLite SQL query to execute.
+        - name: parameters
+          type: [array, 'null']
+          required: false
+          items:
+            type: [string, number, 'null']
+          default: null
+          description: Values to bind to the SQL statement in placeholder order.
+        - name: database
+          type: [string, 'null']
+          required: false
+          default: null
+          description: Database path. Defaults to data/data.db.
+        - name: create
+          type: boolean
+          required: false
+          default: false
+          description: Allow creation of an explicitly specified database.
+
+  - function:
+      name: run_cli
+      description: Run an approved shell command or direct pipeline and capture its result.
+      parameters:
+        - name: command
+          type: string
+          required: true
+          description: Shell command or direct pipeline to execute.
+        - name: cwd
+          type: [string, 'null']
+          required: false
+          default: null
+          description: Working directory. Defaults to the current directory.
+        - name: pipeline
+          type: boolean
+          required: false
+          default: false
+          description: Run the command as a direct pipeline.

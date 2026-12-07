@@ -16,6 +16,8 @@ SKILLS_DIR: Path = ROOT_DIR / "skills"
 STORAGE_DIR: Path = ROOT_DIR / "storage-and-analytics"
 TOOLS_DIR: Path = ROOT_DIR / "tools"
 
+REFINED_LOGS_DIR = ROOT_DIR / "chat-interface"
+
 # Root config file paths
 CONFIG_FILE: Path = ROOT_DIR / "config.json"
 SILO_PATH: Path = ROOT_DIR / "silo.json"
