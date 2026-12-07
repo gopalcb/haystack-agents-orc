@@ -18,10 +18,10 @@ import remote_model_runner
 class ModelConfigTest(unittest.TestCase):
     def setUp(self) -> None:
         root = Path(self.enterContext(TemporaryDirectory()))
-        self.config_path = root / "config" / "model-config.json"
+        self.config_path = root / "model-config.json"
         self.data_path = root / "data"
         self.log_path = root / "run.log"
-        self.enterContext(patch.object(model_config, "CONFIG_DIR", self.config_path.parent))
+        self.enterContext(patch.object(model_config.project_config, "MODEL_CONFIG_PATH", self.config_path))
         models = model_config.load_models()
         self.config = next(model for model in models if model["model"] == "Qwen3-4B-Q4_K_M")
         self.local = next(model for model in models if model["backend"] == "mlx")

@@ -26,6 +26,7 @@ data/*.db-*
 
 # Machine-specific model API configuration
 /model-config.json
+/config.json
 /config/model-config.json
 /config/silo-credentials.json
 

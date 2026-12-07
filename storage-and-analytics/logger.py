@@ -12,17 +12,9 @@ from flask import Response, stream_with_context
 from haystack import tracing
 from haystack.tracing.logging_tracer import LoggingTracer
 
-from config import (
-    PROJECT_ROOT, 
-    RUNTIME_DIR,
-    LOGS_DIR,
-    TURN_DIR
-)
-
-
+from config import LOGS_DIR
 from . import silo_storage
 
-LOG_PATH = silo_storage.LOGS_PATH
 LOG_LEVEL = logging.INFO
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -33,7 +25,7 @@ MAX_HISTORY = 1000
 INTERVAL_SECONDS = 2.0
 
 
-def setup_logger(name: str, level=LOG_LEVEL) -> tuple:
+def setup_logger(name: str, level: int = LOG_LEVEL, log_path: Path = LOGS_DIR) -> tuple[logging.Logger, Path]:
     """Configure and return a logger with console and per-run file handlers."""
     logger = logging.getLogger(name)
     logger.setLevel(level)
@@ -51,12 +43,11 @@ def setup_logger(name: str, level=LOG_LEVEL) -> tuple:
     logger.addHandler(console_handler)
 
     run_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-    run_file = LOG_PATH / f"{name}_{run_id}.log"
+    run_file = log_path / f"{name}_{run_id}.log"
     try:
-        LOG_PATH.mkdir(parents=True, exist_ok=True)
-        with silo_storage.lock_directory(LOG_PATH):
-            file_handler = logging.FileHandler(filename=run_file, encoding="utf-8")
-            fcntl.flock(file_handler.stream, fcntl.LOCK_EX)
+        log_path.mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(filename=run_file, encoding="utf-8")
+        fcntl.flock(file_handler.stream, fcntl.LOCK_EX)
 
     except OSError:
         logger.exception("Could not create run log at %s", run_file)
@@ -168,7 +159,7 @@ def start_run_log() -> Path:
     """Open or reuse the standalone log under the runtime directory."""
     global run_file, log_handler
     if run_file is None:
-        _, run_file = setup_logger(logger.name, log_path=LOG_PATH)
+        _, run_file = setup_logger(logger.name)
         log_handler = attach_stream_handler(logger)
         attach_haystack_logging(logger, level=LOG_LEVEL)
 

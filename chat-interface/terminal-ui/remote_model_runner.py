@@ -15,15 +15,12 @@ from typing import Any, TextIO
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from services.json_data_handler import read_config
-
-
 logger = logging.getLogger(f"haystack.{__name__}")
 STARTUP_TIMEOUT = 120
 SSH_STARTUP_TIMEOUT = 35
 SSH_OPTIONS = ("-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "IgnoreUnknown=UseKeychain",
                "-o", "UseKeychain=yes")
-_catalog = read_config(Path(__file__).with_name("model_data.json"))
+_catalog = json.loads(Path(__file__).with_name("model_data.json").read_text(encoding="utf-8"))
 _local_runner = _catalog["machines"]["local"]["runner"]
 _remote_server = _catalog["remote_server"]
 MODELS_DIR = Path(_catalog["models_directory"]).expanduser()
@@ -208,7 +205,11 @@ def run_model(
         if _process is not None and _process.poll() is None:
             if _model == model_path:
                 logger.debug("Reusing managed MLX model %s", model_path.name)
+
                 return _process
+
+            if not terminate_existing:
+                raise RuntimeError(f"Model {_model} is already running on {BASE_URL}")
 
             stop_model()
 

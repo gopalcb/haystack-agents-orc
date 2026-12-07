@@ -1,4 +1,3 @@
-from anyio import NamedTemporaryFile
 from pathlib import Path
 import json
 
@@ -20,7 +19,7 @@ TOOLS_DIR: Path = ROOT_DIR / "tools"
 # Root config file paths
 CONFIG_FILE: Path = ROOT_DIR / "config.json"
 SILO_PATH: Path = ROOT_DIR / "silo.json"
-MODEL_CONFIG_PATH: Path = ROOT_DIR / "model_config.json"
+MODEL_CONFIG_PATH: Path = ROOT_DIR / "model-config.json"
 
 
 def load_model_config() -> dict:

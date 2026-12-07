@@ -23,8 +23,6 @@ from config import AGENTS_DIR, load_model_config
 
 logger = logging.getLogger(f"haystack.{__name__}")
 
-MODEL_CONFIG = load_model_config()
-
 TOOL_CHOICE = "auto"
 TIMEOUT = 60.0
 
@@ -97,7 +95,7 @@ class RegisteredAgent:
 
             return workflow.run_workflow(task, self.profile)
 
-        return create_agent(self.profile, AGENT_TOOLS).run(messages=messages) 
+        return create_agent(self.profile, list(AGENT_TOOLS.values())).run(messages=messages)
 
     @component.output_types(last_message=ChatMessage, exit_reason=str)
     async def run_async(self, messages: list[ChatMessage]) -> dict[str, Any]:
@@ -105,7 +103,7 @@ class RegisteredAgent:
             return await to_thread(self.run, messages)
 
         self._task(messages)
-        return await create_agent(self.profile, AGENT_TOOLS).run_async(messages=messages) 
+        return await create_agent(self.profile, list(AGENT_TOOLS.values())).run_async(messages=messages)
 
 
 def load_agent_profiles() -> dict:
@@ -160,8 +158,7 @@ def build_agent_tools() -> dict[str, Tool]:
         if agent_id == "main-agent":
             continue
 
-        enriched_profile = {**raw_profile, **load_agent_context(agent_id)}
-        enriched_profile["context"] = build_context(enriched_profile)
+        enriched_profile = {**raw_profile, **load_agent_context(raw_profile.get("directory", agent_id))}
 
         tools[agent_id] = ComponentTool(
             component=RegisteredAgent(agent_id, enriched_profile),
@@ -173,9 +170,6 @@ def build_agent_tools() -> dict[str, Tool]:
 
     return tools
 
-
-# Global list of all tools
-ALL_TOOLS: list[Tool] = list(build_agent_tools().values())
 
 def load_agent_tools() -> list[Tool]:
     tools = []
@@ -200,8 +194,9 @@ def create_chat_generator(profile: AgentProfile, generation_kwargs: dict = {}) -
     api_base_url = profile.get("api_base_url")
     model = profile.get("model_key")
     if not api_base_url:
-        api_base_url = MODEL_CONFIG["api_base_url"]
-        model = model or MODEL_CONFIG["api_model"]
+        model_config = load_model_config()
+        api_base_url = model_config["api_base_url"]
+        model = model or model_config["api_model"]
 
     generation_kwargs = {
         "tool_choice": "auto",
@@ -217,7 +212,7 @@ def create_chat_generator(profile: AgentProfile, generation_kwargs: dict = {}) -
     )
 
 
-def create_agent(profile: dict[str, Any], tools: dict[str, Tool]) -> Agent:
+def create_agent(profile: dict[str, Any], tools: list[Tool]) -> Agent:
     """Create an Agent from a registry profile."""
     context = build_context(profile)  # CHANGED: include loaded documents and skills
     max_agent_steps = profile.get("max_agent_steps", DEFAULT_MAX_STEPS)
@@ -225,7 +220,7 @@ def create_agent(profile: dict[str, Any], tools: dict[str, Tool]) -> Agent:
 
     return Agent(
         chat_generator=create_chat_generator(profile),
-        tools=AGENT_TOOLS,  # Allow access to all tools, including other agents
+        tools=tools,
         system_prompt=context,
         state_schema=None,
         exit_conditions=exit_conditions,
@@ -253,7 +248,7 @@ def main_agent_pipeline() -> Pipeline:
         **load_agent_context("main-agent")
     }
 
-    agent = create_agent(main_agent_profile, ALL_TOOLS)
+    agent = create_agent(main_agent_profile, list(build_agent_tools().values()))
 
     pipe = Pipeline()
     pipe.add_component("message_builder", ChatTurn())

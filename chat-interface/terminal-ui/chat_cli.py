@@ -46,10 +46,9 @@ from command_handler import (
 import model_config
 from remote_model_runner import ensure_model_server, stop_model
 from stream_logs import LOG_PANE_HISTORY_LIMIT, create_log_panel, follow_log_panel
-from services import PROJECT_ROOT
+from config import CONFIG_FILE, RUNTIME_DIR
 from services.agent_runtime import RuntimeWrapper, invoke_runtime
 
-RUNTIME_DIR = PROJECT_ROOT / ".runtime"
 CHAT_WIDTH_PERCENT = 60
 LOG_DIVIDER_WIDTH = 1
 WORKING_TEXT = "working..."
@@ -365,10 +364,9 @@ def create_session() -> Path:
 
 
 def main() -> None:
-    user_config_path = RUNTIME_DIR / "config.json"
     username = "You"
-    if user_config_path.is_file():
-        username = json.loads(user_config_path.read_text(encoding="utf-8")).get("username") or username
+    if CONFIG_FILE.is_file():
+        username = json.loads(CONFIG_FILE.read_text(encoding="utf-8")).get("username") or username
 
     session_dir = create_session()
     log_path = session_dir / "run.log"
@@ -377,7 +375,7 @@ def main() -> None:
         handler = logging.FileHandler(log_path, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
         cleanup.callback(handler.close)
-        for name in ("agent_runtime", "haystack"):
+        for name in ("app.agent_runtime", "haystack"):
             session_logger = logging.getLogger(name)
             cleanup.callback(session_logger.setLevel, session_logger.level)
             session_logger.setLevel(logging.INFO)
@@ -386,7 +384,12 @@ def main() -> None:
 
         try:
             model_picker = model_config.ModelPicker()
-            model_picker.apply_config(model_config.load_model_config())
+            try:
+                model_picker.apply_config(model_config.load_model_config())
+
+            except FileNotFoundError:
+                logger.info("No saved model route. Use /models to select one.")
+
             if sys.stdin.isatty() and sys.stdout.isatty() and not console.is_dumb_terminal:
                 run_interactive(runtime, model_picker, username, log_path)
             else:

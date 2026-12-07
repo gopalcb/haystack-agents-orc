@@ -6,7 +6,7 @@ import logging
 from haystack import Pipeline
 from haystack.dataclasses import ChatMessage
 
-logger = logging.getLogger(f"app.agent_runtime")
+logger = logging.getLogger("app.agent_runtime")
 
 
 @dataclass
@@ -37,7 +37,6 @@ class SessionRuntime:
             "message": message,
             "history": record.messages,
         })
-        logger.info(f"Turn result: {result}")
 
         agent_out = result["agent"]
         messages = agent_out["messages"]
@@ -58,7 +57,6 @@ class SessionRuntime:
 
 def invoke_runtime(message: str, runtime_wrapper: RuntimeWrapper) -> RuntimeWrapper:
     try:
-        logger.info(f"Invoking runtime with message: {message}")
         if not runtime_wrapper:
             raise ValueError("RuntimeWrapper must be provided")
 
@@ -70,7 +68,6 @@ def invoke_runtime(message: str, runtime_wrapper: RuntimeWrapper) -> RuntimeWrap
         logger.info(f"Using session_id: {session_id}")
 
         session_id, reply = runtime_wrapper.runtime.run_turn(message, session_id)
-        logger.info(f"Turn final result: {reply}")
 
         runtime_wrapper.session_id = session_id
         runtime_wrapper.message = message

@@ -31,7 +31,7 @@ from rich.text import Text
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from services import PROJECT_ROOT
+from config import RUNTIME_DIR
 from services.agent_runtime import RuntimeWrapper, invoke_runtime
 
 
@@ -189,7 +189,7 @@ def run_piped(runtime: RuntimeWrapper, console: Console, log_path: Path) -> None
 
 def main() -> None:
     """Run one chat session and record runtime diagnostics locally."""
-    session_dir = PROJECT_ROOT / ".runtime" / str(uuid4())
+    session_dir = RUNTIME_DIR / str(uuid4())
     session_dir.mkdir(mode=0o700, parents=True)
     log_path = session_dir / "run.log"
     runtime = RuntimeWrapper(session_id=session_dir.name)
@@ -200,7 +200,7 @@ def main() -> None:
         handler = logging.FileHandler(log_path, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
         cleanup.callback(handler.close)
-        for name in ("agent_runtime", "haystack"):
+        for name in ("app.agent_runtime", "haystack"):
             logger = logging.getLogger(name)
             cleanup.callback(logger.setLevel, logger.level)
             logger.setLevel(logging.INFO)

@@ -1,33 +1,18 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import UTC, datetime
-import fcntl
 from functools import cache
 import json
 import logging
-import os
 from pathlib import Path
 from typing import Any, TypedDict
 import uuid
 
 import boto3
-from boto3.exceptions import S3UploadFailedError
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import ClientError
 
-from config import (
-    PROJECT_ROOT, 
-    STORAGE_DIR,
-    RUNTIME_DIR,
-    TURN_DIR,
-    load_silo_config,
-    save_json
-)
-
-from . import PROJECT_ROOT, STORAGE_DIR
-from .json_data_handler import read_config, save_config
+from config import TURN_DIR, load_silo_config, save_json
 
 logger = logging.getLogger(f"haystack.{__name__}")
 
@@ -54,7 +39,7 @@ def _s3_client():
 
 class DataPayload(TypedDict, total=False):
     data_type: str  # "file" or "json"
-    value: str | dict[str, Any] | list[dict[str, Any]]
+    value: str | Path | dict[str, Any] | list[dict[str, Any]]
     key: str  # optional explicit filename; auto-generated if omitted
 
 
@@ -167,14 +152,14 @@ def read_data(bucket_name: str, partition_path: str = "") -> dict[str, Any]:
 
 
 def upload_log_file_silo_bucket(file_path: str | Path) -> None:
-    save_data(BUCKET_NAME, "logs", {
+    save_data(BUCKET_NAME, SILO_CONFIG["logs_prefix"], {
         "data_type": "file",
         "value": file_path
     })
 
 
 def upload_turn_file_silo_bucket(file_path: str | Path) -> None:
-    save_data(BUCKET_NAME, "turns", {
+    save_data(BUCKET_NAME, SILO_CONFIG["turns_prefix"], {
         "data_type": "file",
         "value": file_path
     })

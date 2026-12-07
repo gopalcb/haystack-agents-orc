@@ -6,9 +6,9 @@ For a new checkout, use Python 3.13 or newer to create the environment with `pyt
 
 Both terminal modes send prompts through `services/agent_runtime.py:invoke_runtime`. The service builds the Haystack pipeline on the first prompt and keeps conversation history for the terminal session.
 
-The CLI expects `config/model-config.json` at startup. Set `username` in `.runtime/config.json` to customize the prompt label, which defaults to `You`. Use `/models` to change the runner selection. The picker verifies the model with a short completion before saving it. The service factory configures the model clients used for chat.
+The CLI reads the saved runner from root `model-config.json`. Use `/models` to select a runner. The picker verifies the model with a short completion before saving it. Set `username` in root `config.json` to customize the prompt label, which defaults to `You`.
 
-Model lists, reasoning presets, and runner settings are in `chat-interface/terminal-ui/model_data.json`. Archive settings are in `config/silo.json`. For local silo credentials, use `config/silo-credentials.json` with `aws_access_key_id` and `aws_secret_access_key`, or configure the SDK credential chain.
+The terminal catalog in `chat-interface/terminal-ui/model_data.json` defines the selectable models and runner settings. Root `silo.json` supplies the archive bucket, endpoint, prefixes, and credential fields.
 
 | Runner | How it works |
 | --- | --- |

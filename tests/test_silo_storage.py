@@ -75,25 +75,24 @@ class SiloStorageTest(unittest.TestCase):
         ])
         self.assertEqual(result, {"reports/daily.json": {"rows": 2}, "reports/raw.bin": b"\x00\xff"})
 
-    def test_failed_turn_upload_is_retried_before_older_files_are_removed(self) -> None:
+    def test_turn_upload_leaves_local_records_and_only_uploads_the_new_turn(self) -> None:
         directory = Path(self.enterContext(TemporaryDirectory()))
-        with patch.object(silo_storage, "TURNS_PATH", directory):
+        with patch.object(silo_storage, "TURN_DIR", directory):
             self.client.upload_file.side_effect = OSError("S3 offline")
-            with self.assertLogs(silo_storage.logger, level="WARNING"):
+            with self.assertRaisesRegex(OSError, "S3 offline"):
                 silo_storage.write_turn({"id": "earlier", "user_message": "Keep this"})
 
             earlier, = directory.glob("*.json")
             self.client.upload_file.reset_mock(side_effect=True)
             silo_storage.write_turn({"id": "latest", "user_message": "And this"})
 
-        latest, = directory.glob("*.json")
+        latest, = directory.glob("*_latest.json")
+        self.assertTrue(earlier.is_file())
         self.assertEqual(json.loads(latest.read_text())["id"], "latest")
-        self.assertEqual(self.client.upload_file.call_args_list, [
-            call(str(latest), silo_storage.ARCHIVE_BUCKET, f"agent-turns/{latest.name}"),
-            call(str(earlier), silo_storage.ARCHIVE_BUCKET, f"agent-turns/{earlier.name}"),
-        ])
+        prefix = silo_storage.SILO_CONFIG["turns_prefix"]
+        self.client.upload_file.assert_called_once_with(str(latest), silo_storage.BUCKET_NAME, f"{prefix}/{latest.name}")
 
-    def test_finish_run_uploads_closed_log_and_keeps_newest(self) -> None:
+    def test_finish_run_uploads_only_its_closed_log(self) -> None:
         directory = Path(self.enterContext(TemporaryDirectory()))
         previous = directory / "previous.log"
         previous.write_text("Prior run")
@@ -107,11 +106,9 @@ class SiloStorageTest(unittest.TestCase):
         with patch.object(run_logger, "logger", logger), patch.object(run_logger, "run_file", active):
             run_logger.finish_run_log()
 
-        self.assertEqual(set(directory.iterdir()), {active, other_active})
+        self.assertEqual(set(directory.iterdir()), {active, other_active, previous})
         contents = active.read_text()
         self.assertIn("Model server output", contents)
         self.assertIn("Last line", contents)
-        self.assertEqual(self.client.upload_file.call_args_list, [
-            call(str(active), silo_storage.ARCHIVE_BUCKET, f"run-logs/{active.name}"),
-            call(str(previous), silo_storage.ARCHIVE_BUCKET, f"run-logs/{previous.name}"),
-        ])
+        prefix = silo_storage.SILO_CONFIG["logs_prefix"]
+        self.client.upload_file.assert_called_once_with(str(active), silo_storage.BUCKET_NAME, f"{prefix}/{active.name}")

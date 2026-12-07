@@ -18,7 +18,8 @@ from remote_model_runner import (
     stop_model,
     verify_model_running,
 )
-from services.json_data_handler import CONFIG_DIR
+import config as project_config
+from config import load_model_config
 
 
 logger = logging.getLogger(f"haystack.{__name__}")
@@ -40,10 +41,6 @@ def _model_config(
         "chat_completions_url": f"{api_base_url}/chat/completions",
         "api_model": api_model,
     }
-
-
-def load_model_config() -> dict[str, Any]:
-    return json.loads((CONFIG_DIR / "model-config.json").read_text(encoding="utf-8"))
 
 
 def get_context_window(config: dict[str, Any]) -> int | None:
@@ -71,8 +68,7 @@ def get_context_window(config: dict[str, Any]) -> int | None:
 
 
 def save_model_config(config: dict[str, Any]) -> None:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    (CONFIG_DIR / "model-config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    project_config.save_json(project_config.MODEL_CONFIG_PATH, config)
     logger.info("Saved model %s on %s", config["model"], config["name"])
 
 
