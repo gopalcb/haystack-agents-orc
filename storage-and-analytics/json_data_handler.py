@@ -15,9 +15,6 @@ def read_config(path: str | Path) -> dict:
     with (CONFIG_DIR / path).open(encoding="utf-8") as source:
         data = json.load(source)
 
-    if not isinstance(data, dict):
-        raise ValueError("Expected a JSON object")
-
     return data
 
 

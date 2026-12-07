@@ -46,6 +46,30 @@ def load_model_config() -> dict[str, Any]:
     return json.loads((CONFIG_DIR / "model-config.json").read_text(encoding="utf-8"))
 
 
+def get_context_window(config: dict[str, Any]) -> int | None:
+    limit = config.get("context_window")
+    if limit is not None or config.get("backend") != "mlx":
+        return limit
+
+    config_path = Path(config["api_model"]) / "config.json"
+    try:
+        metadata = json.loads(config_path.read_text(encoding="utf-8"))
+
+    except (OSError, ValueError):
+        return None
+
+    if not isinstance(metadata, dict):
+        return None
+
+    for section in (metadata.get("text_config"), metadata):
+        if isinstance(section, dict):
+            limit = section.get("max_position_embeddings")
+            if type(limit) is int and limit > 0:
+                return limit
+
+    return None
+
+
 def save_model_config(config: dict[str, Any]) -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     (CONFIG_DIR / "model-config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")

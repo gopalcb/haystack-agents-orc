@@ -4,9 +4,9 @@ Run `./chat` from the repository root. The launcher uses `.venv/bin/python` dire
 
 For a new checkout, use Python 3.13 or newer to create the environment with `python3 -m venv .venv` and install dependencies with `.venv/bin/python -m pip install -r requirements.txt`.
 
-The CLI sends prompts to the router. It discovers specialists from their `agents/<id>/agent.toml` profiles and builds each specialist when a task is delegated.
+Both terminal modes send prompts through `services/agent_runtime.py:invoke_runtime`. The service builds the Haystack pipeline on the first prompt and keeps conversation history for the terminal session.
 
-The CLI expects `config/model-config.json` at startup. Set `username` in `.runtime/config.json` to customize the prompt label, which defaults to `You`. Use `/models` to change the selection. Chat verifies the model with a short completion before saving it. The router and its specialists use that OpenAI-compatible API route.
+The CLI expects `config/model-config.json` at startup. Set `username` in `.runtime/config.json` to customize the prompt label, which defaults to `You`. Use `/models` to change the runner selection. The picker verifies the model with a short completion before saving it. The service factory configures the model clients used for chat.
 
 Model lists, reasoning presets, and runner settings are in `chat-interface/terminal-ui/model_data.json`. Archive settings are in `config/silo.json`. For local silo credentials, use `config/silo-credentials.json` with `aws_access_key_id` and `aws_secret_access_key`, or configure the SDK credential chain.
 
@@ -15,7 +15,7 @@ Model lists, reasoning presets, and runner settings are in `chat-interface/termi
 | `gb-macbook-air-16gb` | Chat starts or switches the local MLX server at `http://127.0.0.1:8080/v1`. |
 | `asus-rog-16gb` | Starts llama.cpp over SSH when needed and verifies the selected model at `http://192.168.68.50:6669/v1`. |
 
-Chat uses the Mac’s existing OpenSSH credentials to start the ASUS server. Model requests go directly to the ASUS LAN address on port 6669. Chat stops its own MLX process when switching to ASUS or exiting. A saved selection restores the API route at launch. If its server is stopped, select the model in `/models` to start it before chatting.
+Chat uses the Mac’s existing OpenSSH credentials to start the ASUS server. The picker verifies the ASUS model directly at the LAN address on port 6669. Chat stops its own MLX process when switching to ASUS or exiting. A saved selection restores the picker state at launch.
 
 | Command | Action |
 | --- | --- |
@@ -25,11 +25,11 @@ Chat uses the Mac’s existing OpenSSH credentials to start the ASUS server. Mod
 
 The full-screen view gives chat the left 60% and the session log the right 40%. New log lines appear at the bottom. Use PgUp and PgDn for chat, or Shift+PgUp and Shift+PgDn to scroll the right pane.
 
-Each launch creates `.runtime/<session-id>/`. The file `run.log` contains application logs, Haystack model and tool traces, and managed MLX output. The `turns/` directory holds one JSON file per submitted prompt, with the displayed reply and Haystack result or the failure details. `/clear` resets the live conversation. The files stay in the same session folder.
+Each launch creates `.runtime/<session-id>/run.log` for runtime records, Haystack logs, and managed MLX output. Conversation history lives in memory and `/clear` resets it.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the pipeline, tools, and database layout.
 
-The selection applies to the router and all delegated agents until you exit chat. The installed Qwen 3.5 4B and 9B chat templates support Thinking Off and On. The Phi-4 Mini Instruct and Qwen2.5 Coder 14B Instruct checkpoints offer Default. [Qwen 3.5 4B](https://huggingface.co/Qwen/Qwen3.5-4B) · [Qwen 3.5 9B](https://huggingface.co/Qwen/Qwen3.5-9B) · [Phi-4 Mini Instruct](https://huggingface.co/microsoft/Phi-4-mini-instruct) · [Qwen2.5 Coder 14B Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct)
+The installed Qwen 3.5 4B and 9B chat templates support Thinking Off and On. The Phi-4 Mini Instruct and Qwen2.5 Coder 14B Instruct checkpoints offer Default. [Qwen 3.5 4B](https://huggingface.co/Qwen/Qwen3.5-4B) · [Qwen 3.5 9B](https://huggingface.co/Qwen/Qwen3.5-9B) · [Phi-4 Mini Instruct](https://huggingface.co/microsoft/Phi-4-mini-instruct) · [Qwen2.5 Coder 14B Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct)
 
 ## Add a specialist profile
 

@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Callable, Coroutine
 import logging
+from pathlib import Path
 from typing import Any, Literal
 
 from prompt_toolkit.key_binding import KeyBindings
@@ -8,8 +9,8 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
-from model_config import ModelPicker, activate_config, configure_inline
-from services.agent_runtime import AgentRuntime
+from model_config import ModelPicker, activate_config, configure_inline, get_context_window
+from services.agent_runtime import RuntimeWrapper
 
 
 COMMAND_HELP = "/models  ·  /context  ·  /clear"
@@ -19,7 +20,7 @@ logger = logging.getLogger(f"haystack.{__name__}")
 
 def handle_command(
     message: str,
-    runtime: AgentRuntime,
+    runtime: RuntimeWrapper,
     picker: ModelPicker,
     show: Callable[[Text], None],
     open_models: Callable[[], None],
@@ -34,7 +35,9 @@ def handle_command(
         open_models()
     elif command == "/clear":
         clear_view()
-        runtime.reset()
+        if runtime.runtime is not None and runtime.session_id is not None:
+            runtime.runtime.clear_session(runtime.session_id)
+
         show(Text("Conversation cleared."))
     elif command == "/context":
         show(context_summary(runtime, picker))
@@ -44,19 +47,28 @@ def handle_command(
     return "handled"
 
 
-def context_summary(runtime: AgentRuntime, picker: ModelPicker) -> Text:
-    from services.haystack_factory import get_model_context_window
+def context_summary(runtime: RuntimeWrapper, picker: ModelPicker) -> Text:
+    config = picker.config or {}
+    model_key = config.get("model", "unconfigured")
+    limit = get_context_window(config)
+    used = None
+    if runtime.runtime is not None and runtime.session_id is not None:
+        for message in reversed(runtime.runtime.get_history(runtime.session_id)):
+            if message.is_from("assistant"):
+                usage = message.meta.get("usage") or {}
+                used = usage.get("total_tokens")
+                if used is None and "prompt_tokens" in usage and "completion_tokens" in usage:
+                    used = usage["prompt_tokens"] + usage["completion_tokens"]
 
-    model_key = picker.config["model"] if picker.config else runtime.model_key
-    limit = get_model_context_window(model_key)
-    used = runtime.get_context_tokens_used()
+                break
+
     window = f"{limit:,} tokens" if limit is not None else "unknown"
     usage = f"{used:,} tokens" if used is not None else "unavailable"
 
     return Text(f"Context window for {model_key}\nModel limit: {window}\nLast model request: {usage}")
 
 
-def open_inline_models(console: Console, runtime: AgentRuntime, picker: ModelPicker, use_setup: bool) -> None:
+def open_inline_models(console: Console, log_path: Path, picker: ModelPicker, use_setup: bool) -> None:
     """Show the catalog or run the numbered picker when input is interactive."""
     if not use_setup:
         console.print(picker.open(interactive=False))
@@ -68,8 +80,7 @@ def open_inline_models(console: Console, runtime: AgentRuntime, picker: ModelPic
             return
 
         with console.status(f"Starting {config['model']} on {config['name']}…"):
-            activate_config(config, runtime.log_path)
-            runtime.apply_model_config(config)
+            activate_config(config, log_path)
 
     except (EOFError, KeyboardInterrupt):
         return
@@ -85,7 +96,7 @@ def open_inline_models(console: Console, runtime: AgentRuntime, picker: ModelPic
 
 def bind_model_picker(
     keys: KeyBindings,
-    runtime: AgentRuntime,
+    log_path: Path,
     picker: ModelPicker,
     update_panel: Callable[[Panel | None], None],
     set_busy: Callable[[bool], None],
@@ -94,8 +105,7 @@ def bind_model_picker(
     """Bind picker controls and start model activation without blocking the terminal."""
     async def activate_selection(config: dict[str, Any]) -> None:
         try:
-            await asyncio.to_thread(activate_config, config, runtime.log_path)
-            runtime.apply_model_config(config)
+            await asyncio.to_thread(activate_config, config, log_path)
 
         except Exception as error:
             logger.exception("Could not activate %s on %s", config['model'], config['name'])

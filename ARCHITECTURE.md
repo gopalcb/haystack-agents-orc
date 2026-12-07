@@ -1,15 +1,13 @@
 # Local agents architecture
 
-Local Agents is a terminal application built with Haystack. The terminal configures either the Mac's MLX endpoint or the ASUS server's llama.cpp endpoint. A profile uses its own API URL and model ID when supplied. Profiles that omit the URL use the local MLX endpoint.
+Local Agents is a terminal application built with Haystack. The terminal manages the Mac's MLX runner and the ASUS server's llama.cpp runner. The service factory creates the Haystack generators from agent profiles.
 
 ## Request flow
 
 1. `./chat` starts `chat-interface/terminal-ui/chat_cli.py` using the project virtual environment. The full-screen UI places chat on the left and the live session log on the right in a 60/40 split. Both terminal modes dispatch commands through `command_handler.py`, including `/models` to reopen the picker. Both modes list models and their machines from `chat-interface/terminal-ui/model_data.json`. Selecting a model starts its server if needed. A short completion verifies the selection before it is saved. `model_config.py` uses the same flat dictionary for picker entries, the active model, and the selection it writes directly to `config/model-config.json`.
-2. `chat-interface/terminal-ui/chat_cli.py` reads the prompt label from `.runtime/config.json` and creates a UUID directory under `.runtime/` on every launch. The CLI expects the runtime to initialize from that directory, apply the required `config/model-config.json`, and accept prompts. It also hands off new selections after `/models` verifies them.
-3. `services/chat_session.py` keeps conversation history and calls Haystack's `Agent.run` with the next message. Haystack owns the model and tool loop. Clearing the conversation resets in-memory history and usage. Every submitted turn stays in the run's `turns/` directory, including turns where the model request fails.
-4. The factory discovers `agents/*/agent.toml` and exposes an on-demand tool for each public profile. A specialist gets only its delegated user message. The factory builds the specialist from its own prompt and tool list or dispatches to the profile's configured workflow. SQLite and GitHub also expose standalone pipelines built from those profiles. `tools/tools.json` exports the current shared and routing tool schemas in OpenAI Chat Completions format.
-5. The full-screen terminal tails the current log path supplied by the runtime. A worker thread reads existing and appended complete lines from one file cursor and hands them to the UI event loop. Managed MLX output goes to the same file.
-6. SQLite returns structured failures. The `after_tool` hook invokes the private error-resolution agent once per specialist run with the tool name, error code, and a fixed category. The parent receives the original failure and any advice. The advisor has no tools and makes one model call.
+2. `chat-interface/terminal-ui/chat_cli.py` reads the prompt label from `.runtime/config.json` and creates a UUID directory under `.runtime/` on every launch. Both terminal modes call `services/agent_runtime.py:invoke_runtime` with the prompt and a `RuntimeWrapper` for that session. They carry the returned wrapper into the next turn and display its reply.
+3. `invoke_runtime` creates the Haystack pipeline on the first prompt and reuses it across turns. The factory reads `agents/agents.json` when it builds the pipeline. It uses the `main-agent` profile for routing and loads specialist instructions from each profile's directory. `SessionRuntime` stores conversation messages by session ID. `/clear` clears that history and the visible transcript. The terminal picker manages server startup, verification, and the saved model selection.
+4. The terminal owns `run.log` for the lifetime of the session. It captures runtime and Haystack log records and managed MLX output. A worker thread tails complete lines and hands them to the UI event loop.
 
 ## Web crawler
 
@@ -29,7 +27,7 @@ Local Agents is a terminal application built with Haystack. The terminal configu
 
 ## Storage
 
-The terminal keeps runtime data locally for each launch. The turn files contain the submitted prompt, the Haystack result and displayed reply, or failure details. The `services` package also exposes standalone JSON configuration and silo helpers from `storage-and-analytics/`.
+The terminal keeps its session log locally. Conversation history lives in memory. The `services` package also exposes standalone JSON configuration and silo helpers from `storage-and-analytics/`.
 
 ### Storage logger
 
@@ -49,8 +47,7 @@ The queue handler retains up to 1,000 formatted records and sends new records to
 | `.runtime/config.json` | Optional local `username` for the terminal prompt label. |
 | `config/silo.json` | S3-compatible endpoint, archive bucket, and log and turn prefixes. |
 | `config/silo-credentials.json` | Optional local S3 credentials. The SDK uses its default credential chain when this file is absent. |
-| `.runtime/<session-id>/run.log` | Raw application and Haystack logs, model and tool traces, and output from managed MLX. |
-| `.runtime/<session-id>/turns/*.json` | One result or failure record per submitted turn. |
+| `.runtime/<session-id>/run.log` | Runtime and Haystack log records and output from managed MLX. |
 | `agents/web-search-agent/web-data/<session_data>/` | Markdown files from a single crawl, in a directory named with a UTC timestamp and a unique suffix. |
 | `agents/tech-article-writer-agent/generated-articles/<article-folder>/article.md` | One generated technical article and its reference links. |
 | `agents/playwright-agent/page-resources/<capture-id>/` | Rendered `page.html` and full-page `screenshot.png` from one Chrome capture. |

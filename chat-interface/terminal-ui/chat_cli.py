@@ -47,7 +47,7 @@ import model_config
 from remote_model_runner import stop_model
 from stream_logs import LOG_PANE_HISTORY_LIMIT, create_log_panel, follow_log_panel
 from services import PROJECT_ROOT
-from services.agent_runtime import AgentRuntime, initialize_runtime, invoke_main_agent
+from services.agent_runtime import RuntimeWrapper, invoke_runtime
 
 RUNTIME_DIR = PROJECT_ROOT / ".runtime"
 CHAT_WIDTH_PERCENT = 60
@@ -57,7 +57,9 @@ console = Console()
 logger = logging.getLogger("haystack.chat_cli")
 
 
-def run_interactive(runtime: AgentRuntime, model_picker: model_config.ModelPicker, username: str) -> None:
+def run_interactive(
+    runtime: RuntimeWrapper, model_picker: model_config.ModelPicker, username: str, log_path: Path
+) -> None:
     transcript: list[Panel | Rule | Text] = []
     visible_bottom: int | None = None
     busy = False
@@ -112,15 +114,16 @@ def run_interactive(runtime: AgentRuntime, model_picker: model_config.ModelPicke
         display(model_picker.open())
 
     async def reply(message: str) -> None:
+        nonlocal runtime
         animation = app.create_background_task(animate_loader())
         try:
-            response = await asyncio.to_thread(invoke_main_agent, runtime, message)
+            runtime = await asyncio.to_thread(invoke_runtime, message, runtime)
 
         except Exception as error:
             display(format_reply(error))
 
         else:
-            display(format_reply(response))
+            display(format_reply(runtime.reply or ""))
 
         finally:
             animation.cancel()
@@ -217,7 +220,7 @@ def run_interactive(runtime: AgentRuntime, model_picker: model_config.ModelPicke
         width=lambda: Dimension.exact(chat_width()),
     )
     log_panel, scroll_logs = create_log_panel(
-        runtime.log_path,
+        log_path,
         log_lines,
         lambda: app.output.get_size().columns - chat_width() - LOG_DIVIDER_WIDTH
     )
@@ -257,10 +260,10 @@ def run_interactive(runtime: AgentRuntime, model_picker: model_config.ModelPicke
 
     async def run_with_logs() -> None:
         loop = asyncio.get_running_loop()
-        with follow_log_panel(runtime.log_path, partial(loop.call_soon_threadsafe, append_log_lines)):
+        with follow_log_panel(log_path, partial(loop.call_soon_threadsafe, append_log_lines)):
             await app.run_async()
 
-    bind_model_picker(keys, runtime, model_picker, update_model_panel, set_busy, app.create_background_task)
+    bind_model_picker(keys, log_path, model_picker, update_model_panel, set_busy, app.create_background_task)
     if model_picker.config is None:
         open_models()
 
@@ -272,7 +275,7 @@ def run_interactive(runtime: AgentRuntime, model_picker: model_config.ModelPicke
             logger.debug("Full-screen terminal input ended")
 
 
-def run_inline(runtime: AgentRuntime, model_picker: model_config.ModelPicker, username: str) -> None:
+def run_inline(runtime: RuntimeWrapper, model_picker: model_config.ModelPicker, username: str, log_path: Path) -> None:
     console.clear()
     console.print(
         Panel.fit(
@@ -282,7 +285,7 @@ def run_inline(runtime: AgentRuntime, model_picker: model_config.ModelPicker, us
     )
 
     use_setup = sys.stdin.isatty()
-    open_models = partial(open_inline_models, console, runtime, model_picker, use_setup)
+    open_models = partial(open_inline_models, console, log_path, model_picker, use_setup)
     if use_setup and model_picker.config is None:
         open_models()
 
@@ -313,12 +316,15 @@ def run_inline(runtime: AgentRuntime, model_picker: model_config.ModelPicker, us
 
         with status:
             try:
-                response = invoke_main_agent(runtime, user_input)
+                runtime = invoke_runtime(user_input, runtime)
 
             except Exception as error:
                 response = error
 
-        console.print(format_reply(response, runtime.log_path))
+            else:
+                response = runtime.reply or ""
+
+        console.print(format_reply(response, log_path))
 
 
 def format_reply(response: str | Exception, log_path: Path | None = None) -> Panel | Text:
@@ -350,18 +356,26 @@ def main() -> None:
         username = json.loads(user_config_path.read_text(encoding="utf-8")).get("username") or username
 
     session_dir = create_session()
+    log_path = session_dir / "run.log"
+    runtime = RuntimeWrapper(session_id=session_dir.name)
     with ExitStack() as cleanup:
-        runtime = initialize_runtime(session_dir, cleanup)
-        try:
-            config = model_config.load_model_config()
-            runtime.apply_model_config(config)
-            model_picker = model_config.ModelPicker()
-            model_picker.apply_config(config)
+        handler = logging.FileHandler(log_path, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        cleanup.callback(handler.close)
+        for name in ("agent_runtime", "haystack"):
+            session_logger = logging.getLogger(name)
+            cleanup.callback(session_logger.setLevel, session_logger.level)
+            session_logger.setLevel(logging.INFO)
+            session_logger.addHandler(handler)
+            cleanup.callback(session_logger.removeHandler, handler)
 
+        try:
+            model_picker = model_config.ModelPicker()
+            model_picker.apply_config(model_config.load_model_config())
             if sys.stdin.isatty() and sys.stdout.isatty() and not console.is_dumb_terminal:
-                run_interactive(runtime, model_picker, username)
+                run_interactive(runtime, model_picker, username, log_path)
             else:
-                run_inline(runtime, model_picker, username)
+                run_inline(runtime, model_picker, username, log_path)
 
         finally:
             stop_model()

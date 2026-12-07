@@ -31,9 +31,6 @@ DEFAULT_TCL = 1
 DEFAULT_MODEL_KEY = "Qwen3.5-4B-MLX-4bit"
 
 AGENTS_PATH = Path(__file__).resolve().parents[1] / "agents"
-AGENTS_JSON_PATH = AGENTS_PATH / "agents" / "agents.json"
-PROFILES = json.loads(AGENTS_JSON_PATH.read_text(encoding="utf-8-sig").strip())
-AGENT_MAPPINGS = {profile["id"]: profile for profile in PROFILES}
 
 AGENT_TOOLS = {
     "run_query": tool(run_query), 
@@ -116,6 +113,12 @@ class RegisteredAgent:
         return await create_agent(self.profile, ALL_TOOLS).run_async(messages=messages)  # CHANGED: passed ALL_TOOLS
 
 
+def load_agent_profiles() -> dict:
+    agents_json_path = AGENTS_PATH / "agents" / "agents.json"
+    profiles = json.loads(agents_json_path.read_text(encoding="utf-8-sig").strip())
+    return {profile["id"]: profile for profile in profiles}
+
+
 def load_markdown_files(file_dir: Path) -> str:
     """Read all Markdown files in the agent's documents directory."""
     if not file_dir.is_dir():
@@ -156,8 +159,9 @@ def build_context(profile: dict[str, Any]) -> str:
 
 def build_agent_tools() -> dict[str, Tool]:
     tools = {name: tool for name, tool in AGENT_TOOLS.items()}
+    agent_mappings = load_agent_profiles()
 
-    for agent_id, raw_profile in AGENT_MAPPINGS.items():
+    for agent_id, raw_profile in agent_mappings.items():
         if agent_id == "main-agent":
             continue
 
@@ -180,7 +184,9 @@ ALL_TOOLS: list[Tool] = list(build_agent_tools().values())
 
 def load_agent_tools() -> list[Tool]:
     tools = []
-    for agent_id, profile in AGENT_MAPPINGS.items():
+
+    agent_mappings = load_agent_profiles()
+    for agent_id, profile in agent_mappings.items():
         agent_context = load_agent_context(agent_id)
         profile = {**profile, **agent_context}
 
@@ -242,7 +248,7 @@ def create_pipeline(components: dict, connections: list) -> Pipeline:
 
 def main_agent_pipeline() -> Pipeline:
     main_agent_profile = {
-        **AGENT_MAPPINGS["main-agent"], 
+        **load_agent_profiles().get("main-agent", {}),
         **load_agent_context("main-agent")
     }
 

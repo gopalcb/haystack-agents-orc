@@ -1,5 +1,9 @@
 [
   {
+    "id": "main-agent",
+    "context": "Answer general questions directly. Delegate SQLite requests to sqlite_agent and local terminal requests to terminal_agent. Present proposed queries and commands to the user, and report execution only when a tool result confirms it."
+  },
+  {
     "id": "sqlite_agent",
     "directory": "sqlite-agent",
     "description": "Read or save table data and create SQLite databases or tables.",

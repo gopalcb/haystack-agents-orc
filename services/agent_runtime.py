@@ -1,11 +1,11 @@
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import uuid
 import logging
 from haystack import Pipeline
 from haystack.dataclasses import ChatMessage
-from .haystack_factory import main_agent_pipeline
-
 
 logger = logging.getLogger(f"agent_runtime.{__name__}")
 
@@ -19,10 +19,10 @@ class SessionRecord:
 
 @dataclass
 class RuntimeWrapper:
-    session_id: str = None
-    runtime: SessionRuntime = None
-    message: str = None
-    reply: str = None
+    session_id: str | None = None
+    runtime: SessionRuntime | None = None
+    message: str | None = None
+    reply: str | None = None
 
 
 class SessionRuntime:
@@ -62,17 +62,16 @@ def invoke_runtime(message: str, runtime_wrapper: RuntimeWrapper) -> RuntimeWrap
             raise ValueError("RuntimeWrapper must be provided")
 
         if runtime_wrapper.runtime is None:
-            pipeline = main_agent_pipeline()
-            runtime = SessionRuntime(pipeline)
+            from .haystack_factory import main_agent_pipeline
+            runtime_wrapper.runtime = SessionRuntime(main_agent_pipeline())
 
         session_id = runtime_wrapper.session_id or uuid.uuid4().hex
         logger.info(f"Using session_id: {session_id}")
 
-        session_id, reply = runtime.run_turn(message, session_id)
+        session_id, reply = runtime_wrapper.runtime.run_turn(message, session_id)
         logger.info(f"Turn final result: {reply}")
 
         runtime_wrapper.session_id = session_id
-        runtime_wrapper.runtime = runtime
         runtime_wrapper.message = message
         runtime_wrapper.reply = reply
         return runtime_wrapper
