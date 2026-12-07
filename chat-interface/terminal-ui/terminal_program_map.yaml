@@ -1,0 +1,113 @@
+cli_ui:
+  menus:
+    Create new session:
+      function: create_session
+      submenus: null
+      elements:
+        text_input:
+          placeholder: Add a readable session name or press enter to use random GUID
+
+    Use existing session:
+      function: list_sessions
+      submenus: null
+      elements:
+        list_component:
+          data_dir: .runtime
+
+    Configure or switch models:
+      function: open_models
+      submenus:
+        'GB Macbook Air :: Phi-4-mini-instruct-4bit':
+          function: activate_model
+          runner: local
+          model: Phi-4-mini-instruct-4bit
+          reasoning:
+          - Default
+          selected: false
+          running: false
+        'GB Macbook Air :: Qwen2.5-Coder-14B-Instruct-4bit':
+          function: activate_model
+          runner: local
+          model: Qwen2.5-Coder-14B-Instruct-4bit
+          reasoning:
+          - Default
+          selected: false
+          running: false
+        'GB Macbook Air :: Qwen3.5-4B-MLX-4bit':
+          function: activate_model
+          runner: local
+          model: Qwen3.5-4B-MLX-4bit
+          reasoning:
+          - 'Off'
+          - 'On'
+          selected: true
+          running: false
+        'GB Macbook Air :: Qwen3.5-9B-4bit':
+          function: activate_model
+          runner: local
+          model: Qwen3.5-9B-4bit
+          reasoning:
+          - 'Off'
+          - 'On'
+          selected: false
+          running: false
+        'ASUS ROG :: Qwen3-0.6B-Q4_K_M':
+          function: activate_model
+          runner: remote
+          model: Qwen3-0.6B-Q4_K_M
+          reasoning:
+          - Default
+          selected: false
+          running: false
+          api_model: Qwen3-0.6B-Q4_K_M
+        'ASUS ROG :: Qwen3-1.7B-Q4_K_M':
+          function: activate_model
+          runner: remote
+          model: Qwen3-1.7B-Q4_K_M
+          reasoning:
+          - Default
+          selected: false
+          running: false
+          api_model: Qwen3-1.7B-Q4_K_M
+        'ASUS ROG :: Qwen3-4B-Instruct-2507-Q4_K_M':
+          function: activate_model
+          runner: remote
+          model: Qwen3-4B-Instruct-2507-Q4_K_M
+          reasoning:
+          - Default
+          selected: false
+          running: false
+          api_model: Qwen3-4B-Instruct-2507-Q4_K_M
+        'ASUS ROG :: Qwen3-4B-Q4_K_M':
+          function: activate_model
+          runner: remote
+          model: Qwen3-4B-Q4_K_M
+          reasoning:
+          - Default
+          selected: false
+          running: false
+          api_model: Qwen3-4B-Q4_K_M
+      title: Select model
+
+models_directory: ~/models
+remote_server:
+  binary: /home/gb/llama.cpp/build/bin/llama-server
+  models_directory: /home/gb/models
+runners:
+  local:
+    name: gb-macbook-air-16gb
+    backend: mlx
+    host: 127.0.0.1
+    port: 8080
+  remote:
+    name: asus-rog-16gb
+    backend: llama.cpp
+    host: 192.168.68.50
+    port: 6669
+    ssh_target: gb@192.168.68.50
+    context_window: 4096
+
+active_llm_api:
+  api_base_url: ..
+  api_key: ..
+  model: ..

@@ -15,6 +15,8 @@ from typing import Any, TextIO
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from terminal_program_map import load_program_map, update_model_state
+
 logger = logging.getLogger(f"[model_runner]")
 
 STARTUP_TIMEOUT = 120
@@ -24,8 +26,8 @@ SSH_OPTIONS = (
     "-o", "UseKeychain=yes"
 )
 
-_catalog = json.loads(Path(__file__).with_name("model_data.json").read_text(encoding="utf-8"))
-_local_runner = _catalog["machines"]["local"]["runner"]
+_catalog = load_program_map()
+_local_runner = _catalog["runners"]["local"]
 _remote_server = _catalog["remote_server"]
 
 MODELS_DIR = Path(_catalog["models_directory"]).expanduser()
@@ -244,6 +246,8 @@ def run_model(
             raise
 
         logger.info("MLX model %s is ready", model_path.name)
+        update_model_state(_local_runner["name"], model_path.name)
+
         return _process
 
 
@@ -261,6 +265,9 @@ def stop_model() -> None:
                 logger.warning("MLX server did not stop in time; terminating it")
                 _process.kill()
                 _process.wait()
+
+        if _model is not None:
+            update_model_state(_local_runner["name"], _model.name, running=False)
 
         _process = None
         _model = None

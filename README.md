@@ -6,9 +6,9 @@ For a new checkout, use Python 3.13 or newer to create the environment with `pyt
 
 Both terminal modes send prompts through `services/agent_runtime.py:invoke_runtime`. The service builds the Haystack pipeline on the first prompt and keeps conversation history for the terminal session.
 
-The CLI reads the saved runner from root `model-config.json`. Use `/models` to start or switch a runner. The picker verifies the model with a short completion before saving it. Ordinary prompts use the active runner.
+The CLI reads the saved runner from root `model-config.json`. Open `/menus` and choose **Configure or switch models** to start or switch a runner. The picker verifies the model with a short completion before saving it. Ordinary prompts use the active runner.
 
-The terminal catalog in `chat-interface/terminal-ui/model_data.json` defines the selectable models and runner settings. Root `silo.json` supplies the archive bucket, endpoint, prefixes, and credential fields.
+The terminal program map in `chat-interface/terminal-ui/terminal_program_map.yaml` defines menus, models, and runners. The CLI updates the YAML after verified model selections and runs. Root `silo.json` supplies the archive bucket, endpoint, prefixes, and credential fields.
 
 | Runner | How it works |
 | --- | --- |
@@ -17,15 +17,11 @@ The terminal catalog in `chat-interface/terminal-ui/model_data.json` defines the
 
 Chat uses the Mac’s existing OpenSSH credentials to start the ASUS server. The picker verifies the ASUS model directly at the LAN address on port 6669. Chat stops its own MLX process when switching to ASUS or exiting. A saved selection restores the picker state at launch.
 
-| Command | Action |
-| --- | --- |
-| `/models` | Choose a model and machine from one list. Use Up/Down and Enter or Esc to cancel. Piped input shows the model list. |
-| `/context` | Show the runner's context limit or the local model's limit from `config.json` and the prompt-plus-completion token count from the last model request. |
-| `/clear` | Clear the conversation and the visible transcript in terminal mode. |
+Use `/menus` to create a session, switch to an existing session, or configure a model. Use Up and Down to move, Enter to select, and Esc to go back or close the menu. Piped input prints the available menus. Press Ctrl+C or Ctrl+D on an empty prompt to exit.
 
 The interactive view places the input below the transcript and shows progress while the model responds. Use PgUp and PgDn to scroll the transcript.
 
-Each launch creates `.runtime/<session-id>/run.log` for runtime records, Haystack logs, and managed MLX output. Conversation history lives in memory and `/clear` resets it.
+Each session uses `.runtime/<session-id>/run.log` for runtime records, Haystack logs, and managed MLX output. The CLI keeps conversation history and transcripts in memory until it exits.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the pipeline, tools, and database layout.
 
@@ -41,7 +37,7 @@ Set `workflow = true` for a profile that delegates to its local `agent.py` workf
 
 ## Technical article writer
 
-Start `./chat`, choose a model with `/models`, and enter a brief such as **Write a technical article about Python context managers for intermediate developers.**
+Start `./chat`, choose a model through `/menus`, and enter a brief such as **Write a technical article about Python context managers for intermediate developers.**
 
 The web search agent builds a query, ranks the results, and sends the URLs to the crawler. It tries the optional DDGS integration, DuckDuckGo HTML, and the public Stack Exchange API in order. Include source URLs in the brief to send them directly to the crawler. The active model drafts the article using the readable pages. The CLI reports the saved path under `agents/tech-article-writer-agent/generated-articles/<article-folder>/article.md`. Each article has its own folder and ends with links to its crawled references.
 

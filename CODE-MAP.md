@@ -4,38 +4,39 @@
 
 ### `chat-interface/terminal-ui/simple_chat_cli.py`
 
-- `format_error` formats a failed turn and includes the path to its session log.
-- `run_interactive` pins the prompt box to the bottom of the terminal, aligns the transcript with its inner edges, and sets the blinking underline cursor.
-  - `render_transcript` renders the conversation at the current terminal width.
-  - `transcript_cursor` anchors the transcript at the latest line or the current scroll position.
-  - `append_frontier_logs` drains queued progress messages into the transcript in order.
-  - `animate` refreshes the screen while a turn is running.
-  - `reply` rebuilds the pipeline after a model change, then calls the shared runtime and appends the result or error and a divider.
-  - `show` appends a transcript entry and scrolls to the latest output.
-  - `clear_view` resets the transcript and its render cache.
-  - `set_busy` updates input and progress state.
-  - `update_model_panel` refreshes the picker in the transcript area.
-  - `open_models` opens the shared picker.
-  - `submit` dispatches commands and starts turns for prompts.
-  - `working_status` renders the spinner above the prompt box.
-  - `restore_cursor_blink` reasserts the blinking underline after a terminal redraw.
+- `run_interactive` assembles the terminal components and coordinates prompts, commands, and model turns.
+  - `reply` rebuilds the pipeline after a model change, invokes the runtime, records the running model, and sends the result to the output display.
+  - `set_busy` toggles the spinner and redraws the UI.
+  - `update_command` replaces transient command content and requests a redraw.
+  - `switch_session` switches the active session ID, transcript, and log path.
+  - `submit` routes menu input and starts turns for prompts.
   - `exit_chat` exits on Ctrl+C or Ctrl+D with an empty prompt.
-  - `scroll_transcript` pages through earlier and later turns.
-- `run_piped` dispatches commands and submits prompts from standard input. Its `clear_view` clears an attached terminal.
-- `main` opens the session log and selects the interactive or piped mode.
+- `run_piped` lists `/menus`, submits prompts from standard input, and records the running model after a reply.
+- `main` opens the session log and selects the interactive or piped mode. Its `switch_log` callback replaces the file handler when the active session changes.
+
+### Components in `chat-interface/terminal-ui/components/`
+
+- `chat_inputbox.py` constructs the padded, wrapping prompt. `ChatInputBox.__init__` configures its buffer, focused input window, and frame. `_PromptContent.get_height_for_line` measures wraps and counts the caret cell when scrolling. `_PromptControl.create_content` hides the native cursor and uses its nested `draw_line` to render the blinking amber caret without changing input text.
+- `spinner_component.py` defines `SpinnerComponent`. Its `__init__` builds the conditional spinner row, `_working_status` renders the current frame, and `animate` schedules redraws while active.
+- `log_display.py` defines `drain_frontier_logs` to append queued progress messages in order.
+- `output_display.py` defines `format_error` to render exceptions and the session log path. `OutputDisplay.__init__` builds the transcript window and cache, `_render` formats the transcript and active command, `_content` supplies the rendered text, and `_cursor` anchors the scroll position.
+- In `OutputDisplay`, `follow_latest` resets the viewport to its tail, `append` adds an entry, `show` appends and follows it, `show_prompt` formats submitted input, and `finish_turn` appends a result and divider. `switch_session` restores that session's in-memory transcript. `update_command` replaces transient content and refreshes the view, and `print_transcript` prints the active transcript on exit. `bind` registers Page Up and Page Down through its nested `scroll_transcript` callback.
 
 ## Configuration and entry points
 
 - `chat` launches the simplified terminal UI with the project's virtual environment.
 - `config.py` defines project paths. `load_model_config` reads the saved runner, `load_silo_config` reads archive settings, and `save_json` writes a JSON record.
 - Root `config.json` optionally sets the terminal username. Root `model-config.json` stores the active runner and API model. Root `silo.json` configures the archive endpoint, bucket, prefixes, and credentials.
-- `model-runner-machine-map.json` records a machine and model inventory. `chat-interface/terminal-ui/model_data.json` supplies the terminal picker catalog and runner settings.
+- `model-runner-machine-map.json` records a machine and model inventory. `chat-interface/terminal-ui/terminal_program_map.yaml` supplies the `cli_ui.menus` layout, model and runner definitions, and model status.
 - `agents/agents.json` defines the main agent and its registered specialists. `tools/tools.yaml` documents the registered Python tools `run_query` and `run_cli` as lists of named parameters.
 
 ## Terminal helpers
 
-- `chat-interface/terminal-ui/command_handler.py` dispatches commands. `handle_command` handles commands or identifies a prompt, `context_summary` reports token use, and `open_inline_models` lists or activates a model. `bind_model_picker` wires asynchronous setup, with `activate_selection` applying and reporting the selection and `start_selection` scheduling setup.
-- `chat-interface/terminal-ui/model_config.py` defines model picker helpers. `_model_config` builds a flat route, `get_context_window` reads the model limit, `save_model_config` saves the route, `load_models` reads the catalog, `activate_config` starts and verifies a selection, and `configure_inline` prompts for a numbered choice.
+- `chat-interface/terminal-ui/program_builder.py` defines `get_root_options` to read `cli_ui.menus`, `get_menu_panel` to render choices, `show_menus` to print the root menu, and `list_sessions` to list immediate runtime directories.
+- Its `bind_menus` derives the session root from the initial log path, wires keyboard controls, and returns `menu_visible` and `handle_input` for the CLI. `show_choices` shows a selectable panel, `show_error` reports a menu error, and `open_menu` resets to the root choices. `activate_session` switches sessions, and `submit_session_name` validates and creates a directory. `activate_model` schedules `activate_selection` on the active application to verify and apply the model. The nested `move`, `choose`, and `cancel` callbacks navigate, dispatch, and dismiss menu choices.
+
+- `chat-interface/terminal-ui/terminal_program_map.py` defines `load_program_map` to read the YAML, `get_model_menu` to find a model picker, `update_model_state` to record an observation, and `_save_program_map` to atomically publish status changes.
+- `chat-interface/terminal-ui/model_config.py` defines model picker helpers. `_model_config` builds a flat route, `save_model_config` saves the route, `load_models` reads the YAML model menu, and `activate_config` verifies and saves a selection.
 - The model config module defines `ModelPicker`. Its `__init__` initializes state, `apply_config` sets the active route, `open` loads choices, `panel` renders choices, `_is_active` matches the current route, and `bind` registers keyboard actions. The nested `move`, `choose`, and `cancel` callbacks navigate, activate, and close the picker.
 - `chat-interface/terminal-ui/remote_model_runner.py` manages runners. `request_json` probes an API, `run_ssh` runs the configured ASUS command, `run_selected_model_if_not_running` starts the remote runner when needed, and `verify_model_running` checks a completion. `ensure_model_server` checks local health, `activate_model` switches and verifies local models, `run_model` manages process startup, `stop_model` shuts down the managed process, `_wait_until_ready` polls startup, and `_server_is_healthy` checks the local endpoint.
 - `chat-interface/terminal-ui/stream_logs.py` provides log-pane utilities. `_read_lines` reads complete lines and `follow_log_panel` launches its nested `follow` worker. `LogScrollbar.create_margin` renders the scrollbar when needed. `create_log_panel` assembles the pane using nested `log_content`, `scroll`, and `title` callbacks for its content, scroll controls, and title.

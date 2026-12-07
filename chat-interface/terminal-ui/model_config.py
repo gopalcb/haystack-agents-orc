@@ -1,5 +1,4 @@
 from collections.abc import Callable
-import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -7,9 +6,7 @@ from typing import Any
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.key_processor import KeyPressEvent
-from rich.console import Console
 from rich.panel import Panel
-from rich.prompt import Prompt
 from rich.text import Text
 
 from remote_model_runner import (
@@ -20,6 +17,7 @@ from remote_model_runner import (
 )
 import config as project_config
 from config import load_model_config
+from terminal_program_map import get_model_menu, load_program_map, update_model_state
 
 
 logger = logging.getLogger(f"[model_config]")
@@ -43,41 +41,30 @@ def _model_config(
     }
 
 
-def get_context_window(config: dict[str, Any]) -> int | None:
-    limit = config.get("context_window")
-    if limit is not None or config.get("backend") != "mlx":
-        return limit
-
-    config_path = Path(config["api_model"]) / "config.json"
-    try:
-        metadata = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-    for section in (metadata.get("text_config"), metadata):
-        limit = section.get("max_position_embeddings")
-        if type(limit) is int and limit > 0:
-            return limit
-
-    return None
-
-
 def save_model_config(config: dict[str, Any]) -> None:
     project_config.save_json(project_config.MODEL_CONFIG_PATH, config)
     logger.info("Saved model %s on %s", config["model"], config["name"])
 
 
-def load_models() -> list[dict[str, Any]]:
+def load_models(menu_name: str | None = None, program: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Read selectable models from the catalog."""
     logger.info("[frontier-log] Loading models")
-    catalog = json.loads(Path(__file__).with_name("model_data.json").read_text(encoding="utf-8"))
-    models_dir = Path(catalog["models_directory"]).expanduser()
+    if program is None:
+        program = load_program_map()
+
+    options = get_model_menu(program, menu_name)["submenus"].values()
+    models_dir = Path(program["models_directory"]).expanduser()
+    names_by_runner: dict[str, list[str]] = {}
+    for option in options:
+        names_by_runner.setdefault(option["runner"], []).append(option["model"])
+
     models = []
-    for data in catalog["machines"].values():
-        runner = data["runner"]
-        names = list(data["models"])
-        for name, model in data["models"].items():
-            models.append(_model_config(runner, name, model["reasoning"], names, models_dir, model.get("api_model")))
+    for option in options:
+        runner_key = option["runner"]
+        models.append(_model_config(
+            program["runners"][runner_key], option["model"], option["reasoning"][0],
+            names_by_runner[runner_key], models_dir, option.get("api_model")
+        ))
 
     return models
 
@@ -98,6 +85,7 @@ def activate_config(config: dict[str, Any], log_path: Path) -> None:
 
     logger.info(f"[frontier-log] Saving config for selected model: {config['model']}")
     save_model_config(config)
+    update_model_state(config["name"], config["model"], selected=True)
     if not is_local:
         try:
             logger.info(f"[frontier-log] Stopping model")
@@ -106,52 +94,49 @@ def activate_config(config: dict[str, Any], log_path: Path) -> None:
             logger.exception("[frontier-log] ASUS is active, but the local MLX process could not be stopped")
 
 
-def configure_inline(console: Console) -> dict[str, Any] | None:
-    models = load_models()
-    text = Text("\n".join(f"{index}. {model['name']} · {model['model']}" for index, model in enumerate(models, 1)))
-    console.print(Panel(text, title="Select model", border_style="cyan"))
-    choices = [str(index) for index in range(1, len(models) + 1)]
-    choice = Prompt.ask("Select a number or q to cancel", choices=[*choices, "q"], console=console)
-
-    return None if choice == "q" else models[int(choice) - 1]
-
-
 class ModelPicker:
     def __init__(self) -> None:
         self.config: dict[str, Any] | None = None
         self.visible = False
         self.models: list[dict[str, Any]] = []
+        self.menu: dict[str, Any] = {}
         self.index = 0
 
     def apply_config(self, config: dict[str, Any]) -> None:
         self.config = config
 
-    def open(self, interactive: bool = True) -> Panel:
-        self.models = load_models()
+    def open(self, interactive: bool = True, menu_name: str | None = None) -> Panel:
+        program = load_program_map()
+        self.menu = get_model_menu(program, menu_name)
+        self.models = load_models(menu_name, program)
         self.index = 0
         for index, model in enumerate(self.models):
             if self._is_active(model):
                 self.index = index
                 break
 
-        self.visible = interactive
+        self.visible = interactive and bool(self.models)
         return self.panel()
 
     def panel(self) -> Panel:
         text = Text()
-        for index, model in enumerate(self.models):
+        options = self.menu.get("submenus", {})
+        for index, (label, option) in enumerate(options.items()):
             selected = self.visible and index == self.index
-            active = self._is_active(model)
-            label = f"{model['name']} · {model['model']}"
+            active = self._is_active(self.models[index])
+            status = " (active)" if active else ""
+            if option.get("running"):
+                status += " (running)"
+
             text.append(
-                f"{'› ' if selected else '  '}{label}{' (active)' if active else ''}\n",
+                f"{'› ' if selected else '  '}{label}{status}\n",
                 style="bold cyan" if selected else ""
             )
 
         if self.visible:
             text.append("↑/↓ Move · Enter Select · Esc Cancel", style="dim")
 
-        return Panel(text, title="Select model", border_style="cyan")
+        return Panel(text, title=self.menu.get("title", "Select model"), border_style="cyan")
 
     def _is_active(self, model: dict[str, Any]) -> bool:
         return (
