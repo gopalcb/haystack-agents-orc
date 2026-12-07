@@ -6,7 +6,7 @@ For a new checkout, use Python 3.13 or newer to create the environment with `pyt
 
 Both terminal modes send prompts through `services/agent_runtime.py:invoke_runtime`. The service builds the Haystack pipeline on the first prompt and keeps conversation history for the terminal session.
 
-The CLI reads the saved runner from root `model-config.json`. Use `/models` to select a runner. The picker verifies the model with a short completion before saving it. Set `username` in root `config.json` to customize the prompt label, which defaults to `You`.
+The CLI reads the saved runner from root `model-config.json`. Use `/models` to start or switch a runner. The picker verifies the model with a short completion before saving it. Ordinary prompts use the active runner.
 
 The terminal catalog in `chat-interface/terminal-ui/model_data.json` defines the selectable models and runner settings. Root `silo.json` supplies the archive bucket, endpoint, prefixes, and credential fields.
 
@@ -23,9 +23,7 @@ Chat uses the Mac’s existing OpenSSH credentials to start the ASUS server. The
 | `/context` | Show the runner's context limit or the local model's limit from `config.json` and the prompt-plus-completion token count from the last model request. |
 | `/clear` | Clear the conversation and the visible transcript in terminal mode. |
 
-The full-screen view gives chat the left 60% and the session log the right 40%. New log lines appear at the bottom. Use PgUp and PgDn for chat, or Shift+PgUp and Shift+PgDn to scroll the right pane.
-
-Run `.venv/bin/python chat-interface/terminal-ui/simple_chat_cli.py` for a single chat pane with the same commands.
+The interactive view places the input below the transcript and shows progress while the model responds. Use PgUp and PgDn to scroll the transcript.
 
 Each launch creates `.runtime/<session-id>/run.log` for runtime records, Haystack logs, and managed MLX output. Conversation history lives in memory and `/clear` resets it.
 

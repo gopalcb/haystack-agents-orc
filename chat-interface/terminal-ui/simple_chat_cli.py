@@ -35,11 +35,11 @@ if __name__ == "__main__":
 
 from command_handler import MODEL_SETUP_REQUIRED, bind_model_picker, handle_command, open_inline_models
 from config import RUNTIME_DIR, load_model_config
-from frontier_logging import frontier_queue, latest_frontier_line
-from logger import attach_cli_frontier_handler
 from model_config import ModelPicker
 from remote_model_runner import stop_model
 from services.agent_runtime import RuntimeWrapper, invoke_runtime
+from services.frontier_logging import frontier_queue
+from services.logger import CLI_LOGGER_NAMES, attach_cli_frontier_handler
 
 
 def format_error(error: Exception, log_path: Path) -> Text:
@@ -58,6 +58,7 @@ def run_interactive(
     visible_bottom: int | None = None
     model_panel: Panel | None = None
     pipeline_config = picker.config
+    latest_frontier_line = ""
     busy = False
     spinner = Spinner("dots", text="working...")
 
@@ -87,8 +88,7 @@ def run_interactive(
             await asyncio.sleep(spinner.interval / 1000)
 
     async def reply(message: str) -> None:
-        global latest_frontier_line
-        nonlocal runtime, busy, visible_bottom, pipeline_config
+        nonlocal runtime, busy, visible_bottom, pipeline_config, latest_frontier_line
         animation = app.create_background_task(animate())
         try:
             if runtime.runtime is not None and picker.config != pipeline_config:
@@ -156,8 +156,8 @@ def run_interactive(
         return False
 
     def working_status() -> list[tuple[str, str]]:
-        global latest_frontier_line
-        while not frontier_queue.empty():
+        nonlocal latest_frontier_line
+        while True:
             try:
                 latest_frontier_line = frontier_queue.get_nowait()
             except queue.Empty:
@@ -290,7 +290,7 @@ def main() -> None:
         handler = logging.FileHandler(log_path, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
         cleanup.callback(handler.close)
-        for name in ("app.agent_runtime", "haystack"):
+        for name in CLI_LOGGER_NAMES:
             target_logger = logging.getLogger(name)
             cleanup.callback(target_logger.setLevel, target_logger.level)
             target_logger.setLevel(logging.INFO)
@@ -300,7 +300,7 @@ def main() -> None:
         if interactive:
             frontier_handler = attach_cli_frontier_handler(app_holder)
             cleanup.callback(frontier_handler.close)
-            for name in ("app.agent_runtime", "haystack"):
+            for name in CLI_LOGGER_NAMES:
                 cleanup.callback(logging.getLogger(name).removeHandler, frontier_handler)
 
         cleanup.callback(stop_model)

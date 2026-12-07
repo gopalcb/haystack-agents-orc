@@ -10,8 +10,8 @@ wheels/
 # Runtime archives
 /.runtime/
 /logs/
-/storage-and-analytics/logs/
-/storage-and-analytics/turns/
+/logging/logs/
+/logging/turns/
 /old.backup/
 
 /data/

@@ -36,5 +36,5 @@ class CliFrontierHandler(logging.Handler):
             pass
 
         app = self._app_holder.get("app")
-        if app is not None and app.is_running:
-            app.call_from_thread(app.invalidate)
+        if app is not None:
+            app.invalidate()

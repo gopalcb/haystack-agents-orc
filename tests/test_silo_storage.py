@@ -92,7 +92,7 @@ class SiloStorageTest(unittest.TestCase):
         prefix = silo_storage.SILO_CONFIG["turns_prefix"]
         self.client.upload_file.assert_called_once_with(str(latest), silo_storage.BUCKET_NAME, f"{prefix}/{latest.name}")
 
-    def test_finish_run_uploads_only_its_closed_log(self) -> None:
+    def test_explicit_upload_sends_only_the_selected_log(self) -> None:
         directory = Path(self.enterContext(TemporaryDirectory()))
         previous = directory / "previous.log"
         previous.write_text("Prior run")
@@ -101,10 +101,13 @@ class SiloStorageTest(unittest.TestCase):
             model_output.write("Model server output\n")
 
         logger.info("Last line")
+        handler = logger.handlers[-1]
+        logger.removeHandler(handler)
+        handler.close()
+
         other_logger, other_active = run_logger.setup_logger("test_other_run", log_path=directory)
         self.addCleanup(other_logger.handlers[-1].close)
-        with patch.object(run_logger, "logger", logger), patch.object(run_logger, "run_file", active):
-            run_logger.finish_run_log()
+        silo_storage.upload_log_file_silo_bucket(active)
 
         self.assertEqual(set(directory.iterdir()), {active, other_active, previous})
         contents = active.read_text()

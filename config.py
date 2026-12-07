@@ -13,7 +13,7 @@ AGENTS_DIR: Path = ROOT_DIR / "agents"
 DATA_DIR: Path = ROOT_DIR / "data"
 DOCS_DIR: Path = ROOT_DIR / "docs"
 SKILLS_DIR: Path = ROOT_DIR / "skills"
-STORAGE_DIR: Path = ROOT_DIR / "storage-and-analytics"
+STORAGE_DIR: Path = ROOT_DIR / "logging"
 TOOLS_DIR: Path = ROOT_DIR / "tools"
 
 REFINED_LOGS_DIR = ROOT_DIR / "chat-interface"

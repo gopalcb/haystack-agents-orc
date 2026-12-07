@@ -201,7 +201,7 @@ def load_agent_tools() -> list[Tool]:
 
 def create_chat_generator(profile: AgentProfile, generation_kwargs: dict = {}) -> OpenAIChatGenerator:
     api_base_url = profile.get("api_base_url")
-    model = profile.get("model_key") or DEFAULT_MODEL_KEY
+    model = profile.get("model_key")
     if not api_base_url:
         model_config = load_model_config()
         api_base_url = model_config["api_base_url"]
@@ -217,7 +217,7 @@ def create_chat_generator(profile: AgentProfile, generation_kwargs: dict = {}) -
     }
 
     return OpenAIChatGenerator(
-        model=model,
+        model=model or DEFAULT_MODEL_KEY,
         api_base_url=api_base_url,
         api_key=Secret.from_token("mlx"),
         generation_kwargs=generation_kwargs,
@@ -231,7 +231,7 @@ def create_agent(profile: dict[str, Any], tools: list[Tool]) -> Agent:
     max_agent_steps = profile.get("max_agent_steps", DEFAULT_MAX_STEPS)
     exit_conditions = ["text"]
 
-    logger.info(f"\n[frontier-log] Creating agent: '{profile['agent_id']}'...")
+    logger.info("[frontier-log] Creating agent: %s", profile["id"])
 
     return Agent(
         chat_generator=create_chat_generator(profile),

@@ -5,7 +5,7 @@ from pathlib import Path
 import sqlite3
 from typing import Annotated
 
-from services import PROJECT_ROOT, DATA_DIR
+from config import DATA_DIR
 
 
 DB_PATH = DATA_DIR / "data.db"

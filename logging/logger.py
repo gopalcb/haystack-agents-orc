@@ -6,15 +6,16 @@ import uuid
 
 from haystack import tracing
 from haystack.tracing.logging_tracer import LoggingTracer
-from prompt_toolkit.application import Application  # ADDED: for attach_cli_frontier_handler
+from prompt_toolkit.application import Application
 
 from config import LOGS_DIR
-from frontier_logging import CliFrontierHandler  # ADDED: attach CLI frontier log handler
+from .frontier_logging import CliFrontierHandler
 
 LOG_LEVEL = logging.INFO
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 NOISY_LOGGERS = ("httpx", "httpcore", "openai", "urllib3")
+CLI_LOGGER_NAMES = ("[agent_runtime]", "[agent_factory]", "haystack")
 
 
 def silence_noisy_loggers(level: int = logging.WARNING) -> None:
@@ -80,10 +81,9 @@ def setup_logger(
     return logger, run_file
 
 
-# ADDED: helper to attach CliFrontierHandler to target loggers
 def attach_cli_frontier_handler(
     app_ref_holder: dict[str, Application],
-    logger_names: tuple[str, ...] = ("app.agent_runtime", "haystack"),
+    logger_names: tuple[str, ...] = CLI_LOGGER_NAMES,
     level: int = LOG_LEVEL,
 ) -> CliFrontierHandler:
     handler = CliFrontierHandler(app_ref_holder)

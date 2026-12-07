@@ -11,4 +11,4 @@ if [ ! -x "$python" ]; then
     exit 1
 fi
 
-exec "$python" "$project_root/chat-interface/terminal-ui/chat_cli.py" "$@"
+exec "$python" "$project_root/chat-interface/terminal-ui/simple_chat_cli.py" "$@"
