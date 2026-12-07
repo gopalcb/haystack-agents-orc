@@ -6,6 +6,7 @@ from functools import lru_cache, partial
 from io import StringIO
 import logging
 from pathlib import Path
+import queue
 import sys
 from time import monotonic
 from uuid import uuid4
@@ -34,6 +35,8 @@ if __name__ == "__main__":
 
 from command_handler import MODEL_SETUP_REQUIRED, bind_model_picker, handle_command, open_inline_models
 from config import RUNTIME_DIR, load_model_config
+from frontier_logging import frontier_queue, latest_frontier_line
+from logger import attach_cli_frontier_handler
 from model_config import ModelPicker
 from remote_model_runner import stop_model
 from services.agent_runtime import RuntimeWrapper, invoke_runtime
@@ -43,7 +46,13 @@ def format_error(error: Exception, log_path: Path) -> Text:
     return Text(f"{type(error).__name__}: {error}\nSee {log_path} for details.", style="red")
 
 
-def run_interactive(runtime: RuntimeWrapper, console: Console, log_path: Path, picker: ModelPicker) -> None:
+def run_interactive(
+    runtime: RuntimeWrapper,
+    console: Console,
+    log_path: Path,
+    picker: ModelPicker,
+    app_holder: dict[str, Application],
+) -> None:
     """Keep the transcript and input anchored to the bottom of the terminal."""
     transcript: list[Text | Markdown] = []
     visible_bottom: int | None = None
@@ -78,6 +87,7 @@ def run_interactive(runtime: RuntimeWrapper, console: Console, log_path: Path, p
             await asyncio.sleep(spinner.interval / 1000)
 
     async def reply(message: str) -> None:
+        global latest_frontier_line
         nonlocal runtime, busy, visible_bottom, pipeline_config
         animation = app.create_background_task(animate())
         try:
@@ -97,6 +107,7 @@ def run_interactive(runtime: RuntimeWrapper, console: Console, log_path: Path, p
 
         finally:
             animation.cancel()
+            latest_frontier_line = ""
             visible_bottom = None
             busy = False
             app.invalidate()
@@ -145,7 +156,17 @@ def run_interactive(runtime: RuntimeWrapper, console: Console, log_path: Path, p
         return False
 
     def working_status() -> list[tuple[str, str]]:
-        return [("ansicyan", f" {spinner.render(monotonic())}")]
+        global latest_frontier_line
+        while not frontier_queue.empty():
+            try:
+                latest_frontier_line = frontier_queue.get_nowait()
+            except queue.Empty:
+                break
+
+        status_text = f" {spinner.render(monotonic())}"
+        if latest_frontier_line:
+            status_text = f"{status_text}  {latest_frontier_line}"
+        return [("ansicyan", status_text)]
 
     input_box = TextArea(
         multiline=False,
@@ -208,6 +229,7 @@ def run_interactive(runtime: RuntimeWrapper, console: Console, log_path: Path, p
         }),
         full_screen=True,
     )
+    app_holder["app"] = app
     bind_model_picker(keys, log_path, picker, update_model_panel, set_busy, app.create_background_task)
 
     with patch_stdout():
@@ -262,22 +284,29 @@ def main() -> None:
         pass
 
     interactive = sys.stdin.isatty() and sys.stdout.isatty() and not console.is_dumb_terminal
+    app_holder: dict[str, Application] = {}
 
     with ExitStack() as cleanup:
         handler = logging.FileHandler(log_path, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
         cleanup.callback(handler.close)
         for name in ("app.agent_runtime", "haystack"):
-            logger = logging.getLogger(name)
-            cleanup.callback(logger.setLevel, logger.level)
-            logger.setLevel(logging.INFO)
-            logger.addHandler(handler)
-            cleanup.callback(logger.removeHandler, handler)
+            target_logger = logging.getLogger(name)
+            cleanup.callback(target_logger.setLevel, target_logger.level)
+            target_logger.setLevel(logging.INFO)
+            target_logger.addHandler(handler)
+            cleanup.callback(target_logger.removeHandler, handler)
+
+        if interactive:
+            frontier_handler = attach_cli_frontier_handler(app_holder)
+            cleanup.callback(frontier_handler.close)
+            for name in ("app.agent_runtime", "haystack"):
+                cleanup.callback(logging.getLogger(name).removeHandler, frontier_handler)
 
         cleanup.callback(stop_model)
         try:
             if interactive:
-                run_interactive(runtime, console, log_path, picker)
+                run_interactive(runtime, console, log_path, picker, app_holder)
             else:
                 run_piped(runtime, console, log_path, picker)
 

@@ -2,56 +2,19 @@ from datetime import datetime
 import fcntl
 import logging
 from pathlib import Path
-import queue
-import threading
 import uuid
 
 from haystack import tracing
 from haystack.tracing.logging_tracer import LoggingTracer
+from prompt_toolkit.application import Application  # ADDED: for attach_cli_frontier_handler
 
 from config import LOGS_DIR
-from frontier_logging import refine_frontier_logging
+from frontier_logging import CliFrontierHandler  # ADDED: attach CLI frontier log handler
 
 LOG_LEVEL = logging.INFO
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 NOISY_LOGGERS = ("httpx", "httpcore", "openai", "urllib3")
-
-
-class FrontierDispatchHandler(logging.Handler):
-    def __init__(self, maxsize: int = 1000) -> None:
-        super().__init__()
-        self._queue: queue.Queue[str | dict | list] = queue.Queue(maxsize=maxsize)
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._worker, daemon=True)
-        self._thread.start()
-
-    def emit(self, record: logging.LogRecord) -> None:
-        if getattr(record, "_skip_frontier", False):
-            return
-
-        payload: str | dict | list = getattr(record, "frontier_payload", None)
-        if payload is None:
-            payload = record.getMessage()
-
-        try:
-            self._queue.put_nowait(payload)
-        except queue.Full:
-            pass
-
-    def _worker(self) -> None:
-        while not self._stop.is_set() or not self._queue.empty():
-            try:
-                payload = self._queue.get(timeout=0.5)
-            except queue.Empty:
-                continue
-
-            try:
-                refine_frontier_logging(payload)
-            except Exception:
-                pass
-            finally:
-                self._queue.task_done()
 
 
 def silence_noisy_loggers(level: int = logging.WARNING) -> None:
@@ -113,9 +76,19 @@ def setup_logger(
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
 
-    frontier_handler = FrontierDispatchHandler()
-    frontier_handler.setLevel(level)
-    logger.addHandler(frontier_handler)
-
     attach_haystack_logging(logger, level=level)
     return logger, run_file
+
+
+# ADDED: helper to attach CliFrontierHandler to target loggers
+def attach_cli_frontier_handler(
+    app_ref_holder: dict[str, Application],
+    logger_names: tuple[str, ...] = ("app.agent_runtime", "haystack"),
+    level: int = LOG_LEVEL,
+) -> CliFrontierHandler:
+    handler = CliFrontierHandler(app_ref_holder)
+    handler.setLevel(level)
+    handler.setFormatter(logging.Formatter(fmt="%(asctime)s %(levelname)s %(name)s %(message)s"))
+    for logger_name in logger_names:
+        logging.getLogger(logger_name).addHandler(handler)
+    return handler
