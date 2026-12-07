@@ -1,14 +1,14 @@
 # Local agents architecture
 
-Local Agents is a terminal application built with Haystack. The terminal configures either the Mac's MLX endpoint or the ASUS server's llama.cpp endpoint. The active API and model apply to the router and its specialists. The factory falls back to local MLX and the agent profile defaults before a selection exists.
+Local Agents is a terminal application built with Haystack. The terminal configures either the Mac's MLX endpoint or the ASUS server's llama.cpp endpoint. A profile uses its own API URL and model ID when supplied. Profiles that omit the URL use the local MLX endpoint.
 
 ## Request flow
 
-1. `./chat` starts `chat-interface/terminal-ui/chat_cli.py` using the project virtual environment. The full-screen UI places chat on the left and turn activity on the right in a 60/40 split. When the exported config is missing, the terminal opens the runner picker. `/models` can reopen runner setup. The picker discovers models from the Mac's model directory or the ASUS machine's `~/models` directory over SSH. A short completion verifies the selection before it is saved. `services/model_settings.py` stores runner metadata and the active model in SQLite, then exports the API route to JSON.
-2. `agents/router-agent/agent.py` wires the CLI's Haystack pipeline. The factory discovers `agents/*/agent.toml` and exposes a routing tool for each public profile. Agent IDs use hyphens and tool names use underscores. The router's instructions sit next to its profile.
-3. `services/chat_session.py` owns the CLI conversation history and token usage. `ChatTurn` in `services/haystack_factory.py` passes the new message and history to the router. A specialist receives only its delegated task. At the end of each pipeline turn, the session archives the user message, reply or failure type, and observed tool and model activity in SQLite. Resetting starts a new session ID.
-4. Each delegation builds a fresh specialist from its profile and loads context from its own directory. Specialists use the shared tool catalog or supply tools through a workflow. Each specialist receives one delegated user message, and the router receives its final reply. SQLite and GitHub use the same profiles for their standalone pipelines.
-5. `services/chat_activity.py` forwards model inputs, reported token counts, and tool timing to the terminal during a turn. The `before_llm` hook supplies the messages and Haystack spans report completed model calls and time each tool. Prompt details stay in terminal memory. `stream_logs.py` combines those events with progress, warnings, and chained tracebacks, and summarizes the turn's usage across the router and specialists.
+1. `./chat` starts `chat-interface/terminal-ui/chat_cli.py` using the project virtual environment. The full-screen UI places chat on the left and the live session log on the right in a 60/40 split. Both terminal modes dispatch commands through `command_handler.py`, including `/models` to reopen the picker. Both modes list models and their machines from `chat-interface/terminal-ui/model_data.json`. Selecting a model starts its server if needed. A short completion verifies the selection before it is saved. `model_config.py` uses the same flat dictionary for picker entries, the active model, and the selection it writes directly to `config/model-config.json`.
+2. `chat-interface/terminal-ui/chat_cli.py` reads the prompt label from `.runtime/config.json` and creates a UUID directory under `.runtime/` on every launch. The CLI expects the runtime to initialize from that directory, apply the required `config/model-config.json`, and accept prompts. It also hands off new selections after `/models` verifies them.
+3. `services/chat_session.py` keeps conversation history and calls Haystack's `Agent.run` with the next message. Haystack owns the model and tool loop. Clearing the conversation resets in-memory history and usage. Every submitted turn stays in the run's `turns/` directory, including turns where the model request fails.
+4. The factory discovers `agents/*/agent.toml` and exposes an on-demand tool for each public profile. A specialist gets only its delegated user message. The factory builds the specialist from its own prompt and tool list or dispatches to the profile's configured workflow. SQLite and GitHub also expose standalone pipelines built from those profiles. `tools/tools.json` exports the current shared and routing tool schemas in OpenAI Chat Completions format.
+5. The full-screen terminal tails the current log path supplied by the runtime. A worker thread reads existing and appended complete lines from one file cursor and hands them to the UI event loop. Managed MLX output goes to the same file.
 6. SQLite returns structured failures. The `after_tool` hook invokes the private error-resolution agent once per specialist run with the tool name, error code, and a fixed category. The parent receives the original failure and any advice. The advisor has no tools and makes one model call.
 
 ## Web crawler
@@ -27,24 +27,39 @@ Local Agents is a terminal application built with Haystack. The terminal configu
 
 `browser.py` uses Python Playwright to open an isolated Chrome session, load one page, and capture its rendered HTML and full scrollable screenshot. The workflow saves both files together and sends the PNG to the private, tool-free screenshot review agent in one Haystack model call. The reviewer uses the configured endpoint and needs an image-capable model. The router returns the saved paths and description directly.
 
+## Storage
+
+The terminal keeps runtime data locally for each launch. The turn files contain the submitted prompt, the Haystack result and displayed reply, or failure details. The `services` package also exposes standalone JSON configuration and silo helpers from `storage-and-analytics/`.
+
+### Storage logger
+
+`storage-and-analytics/logger.py` configures the `my_service` logger. `start_run_log()` opens or reuses a timestamped file under `storage-and-analytics/logs/` and adds console, file, and queue handlers. The file handler holds an exclusive lock so archive scans skip active logs. Haystack shares the handlers and uses its logging tracer. Content tracing is opt-in and defaults to off.
+
+The queue handler retains up to 1,000 formatted records and sends new records to subscriber queues. The Flask SSE response sends that history, live records, and idle keepalives. The optional background job emits sample records. The terminal follower reads its supplied file directly. File appends such as managed MLX output reach the tail through the file itself.
+
+`finish_run_log()` closes the active file handler and calls the silo to archive completed logs. The silo skips locked files and keeps the newest eligible file locally after upload.
+
 ## Runtime files
 
 | Path | Purpose |
 | --- | --- |
 | `data/data.db` | SQLite database used by `run_query`, including the `local_apps` table. |
-| `data/multi_agent_system.db` | Shared store. The CLI writes `chat_turns`, `chat_tool_calls`, and `chat_model_calls` through `services/sqlite_database.py`. The factory's direct `run_turn()` helper uses the legacy `chat_messages` table. |
-| `data/models.db` | SQLite runner addresses, SSH target, and last verified model selection and API ID. |
-| `model-config.json` | Generated OpenAI-compatible API URL and model ID read by the chat factory. |
-| `logs/` | Per-run chat logs from `services/logger.py`, resolved from the project root, including output from the managed MLX server. |
+| `chat-interface/terminal-ui/model_data.json` | Static model catalog, reasoning presets, and local and ASUS runner settings. |
+| `config/model-config.json` | Required runner metadata, model selection, and API route read at terminal startup. |
+| `.runtime/config.json` | Optional local `username` for the terminal prompt label. |
+| `config/silo.json` | S3-compatible endpoint, archive bucket, and log and turn prefixes. |
+| `config/silo-credentials.json` | Optional local S3 credentials. The SDK uses its default credential chain when this file is absent. |
+| `.runtime/<session-id>/run.log` | Raw application and Haystack logs, model and tool traces, and output from managed MLX. |
+| `.runtime/<session-id>/turns/*.json` | One result or failure record per submitted turn. |
 | `agents/web-search-agent/web-data/<session_data>/` | Markdown files from a single crawl, in a directory named with a UTC timestamp and a unique suffix. |
 | `agents/tech-article-writer-agent/generated-articles/<article-folder>/article.md` | One generated technical article and its reference links. |
 | `agents/playwright-agent/page-resources/<capture-id>/` | Rendered `page.html` and full-page `screenshot.png` from one Chrome capture. |
 
-`services/sqlite_paths.py` resolves `data/` relative to the repository. The database code creates it as needed. If an older checkout has databases outside `data/`, stop their writers and move the databases into `data/` before starting the app.
+Existing SQLite model and chat archive databases remain available as historical data. The SQLite query tool continues to use `data/data.db`.
 
 ## Run and verify
 
-Install `requirements.txt` in `.venv` using Python 3.13 or newer. The launcher uses that interpreter without activation. The CLI starts MLX when needed and stops its own server on exit. On the ASUS, the CLI opens a persistent SSH forward from Mac loopback port 16669 to the server's port 6669. It starts the remote router when the forwarded API is unavailable. The selected GGUF is loaded on demand during the verification completion. Subsequent chat turns restore the forward if it dropped. Standalone agents use the exported endpoint and rely on the running forward for ASUS.
+Install `requirements.txt` in `.venv` using Python 3.13 or newer. The launcher uses that interpreter without activation. The terminal's `remote_model_runner.py` starts local MLX and remote llama.cpp during model selection. The CLI stops its own MLX server on exit. On ASUS, startup uses SSH when the direct LAN API is unavailable. The CLI and standalone agents send model requests to `http://192.168.68.50:6669/v1`. The selected GGUF loads on demand during the verification completion. Startup uses the endpoint stored in the saved selection.
 
 ```sh
 ./chat
@@ -52,4 +67,4 @@ Install `requirements.txt` in `.venv` using Python 3.13 or newer. The launcher u
 .venv/bin/python -m unittest discover -s tests -p test_tech_article_writer.py -v
 ```
 
-The router and SQLite agent tests use scripted model replies and a temporary database. The model lifecycle test in `tests/` requires local model files and a working MLX runtime.
+The router and SQLite agent tests use scripted model replies, a temporary query database, and temporary runtime folders. The model lifecycle test in `tests/` requires local model files and a working MLX runtime.

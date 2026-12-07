@@ -6,31 +6,26 @@ For a new checkout, use Python 3.13 or newer to create the environment with `pyt
 
 The CLI sends prompts to the router. It discovers specialists from their `agents/<id>/agent.toml` profiles and builds each specialist when a task is delegated.
 
-On first interactive launch, choose a model runner machine and one of its available models. Chat verifies the model with a short completion before saving the selection in `data/models.db` and exporting it to `model-config.json`. The router and its specialists use the exported OpenAI-compatible API.
+The CLI expects `config/model-config.json` at startup. Set `username` in `.runtime/config.json` to customize the prompt label, which defaults to `You`. Use `/models` to change the selection. Chat verifies the model with a short completion before saving it. The router and its specialists use that OpenAI-compatible API route.
+
+Model lists, reasoning presets, and runner settings are in `chat-interface/terminal-ui/model_data.json`. Archive settings are in `config/silo.json`. For local silo credentials, use `config/silo-credentials.json` with `aws_access_key_id` and `aws_secret_access_key`, or configure the SDK credential chain.
 
 | Runner | How it works |
 | --- | --- |
-| `gb-macbook-air-16gb` | Chat discovers MLX models under `/Users/gb/models` and starts or switches its local server at `http://127.0.0.1:8080/v1`. |
-| `asus-rog-16gb` | Chat lists GGUF files in `~/models` over SSH as `gb@192.168.68.50`. Selecting a model starts or reuses llama.cpp on port 6669 and verifies a completion through `http://127.0.0.1:16669/v1`. |
+| `gb-macbook-air-16gb` | Chat starts or switches the local MLX server at `http://127.0.0.1:8080/v1`. |
+| `asus-rog-16gb` | Starts llama.cpp over SSH when needed and verifies the selected model at `http://192.168.68.50:6669/v1`. |
 
-The ASUS connection uses the Mac’s OpenSSH and Keychain configuration. SSH access and TCP forwarding must be permitted. The forward listens on Mac loopback and stays available after chat exits. The remote router keeps one model loaded at a time and writes to `~/llama-6669.log`. Chat stops its own MLX process when switching to ASUS or exiting. An ASUS selection saved by the LAN-based version opens setup again so the new route can be verified. [llama.cpp router mode](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#router-mode)
+Chat uses the Mac’s existing OpenSSH credentials to start the ASUS server. Model requests go directly to the ASUS LAN address on port 6669. Chat stops its own MLX process when switching to ASUS or exiting. A saved selection restores the API route at launch. If its server is stopped, select the model in `/models` to start it before chatting.
 
 | Command | Action |
 | --- | --- |
-| `/models` | Choose a model, or select **Configure model runner machine** to reconfigure or refresh the list. Use Up/Down and Enter or Esc to cancel. Piped input shows the model list. |
+| `/models` | Choose a model and machine from one list. Use Up/Down and Enter or Esc to cancel. Piped input shows the model list. |
 | `/context` | Show the runner's context limit or the local model's limit from `config.json` and the prompt-plus-completion token count from the last model request. |
 | `/clear` | Clear the conversation and the visible transcript in terminal mode. |
-| `/logs` | Show or hide the activity pane. In inline mode, toggle the compact log stream. |
-| `/logs raw` | Toggle timestamped chat diagnostics. |
-| `/prompt` | Show the messages from the latest model request. Press F2 in full-screen mode to inspect them during a turn. |
 
-The full-screen view gives chat the left 60% and activity the right 40%. New activity appears at the bottom. Use PgUp and PgDn for chat, or Shift+PgUp and Shift+PgDn to scroll the right pane. Hiding the right pane gives chat the full width.
+The full-screen view gives chat the left 60% and the session log the right 40%. New log lines appear at the bottom. Use PgUp and PgDn for chat, or Shift+PgUp and Shift+PgDn to scroll the right pane.
 
-The timeline shows the current prompt preview, one live MLX prompt progress row when counters are available, tool outcomes and timings, and warnings or errors. Each turn ends with model call counts, total and input/output tokens across the router and specialists, and the last router request's context usage against its configured limit. Missing usage is marked as partial or unavailable. Errors include chained Python tracebacks in Activity, the saved run log, and inline stderr. `/prompt` shows the latest request's messages by role. The previews and prompt details stay in terminal memory. The raw view shows the current file as `../logs/<file>`.
-
-Each submitted chat prompt starts below a divider. The `working...` spinner stays visible until a reply or error appears, and the right pane adds a divider after the turn's logs.
-
-Chat turns are archived locally in `data/multi_agent_system.db`. `chat_turns` holds the user message and displayed reply or failure type, `chat_tool_calls` holds invocation names, parent calls, outcomes, and timings, and `chat_model_calls` holds reported token usage. `/clear` starts a new conversation and keeps the archived turns. Each new CLI launch starts with an empty live conversation.
+Each launch creates `.runtime/<session-id>/`. The file `run.log` contains application logs, Haystack model and tool traces, and managed MLX output. The `turns/` directory holds one JSON file per submitted prompt, with the displayed reply and Haystack result or the failure details. `/clear` resets the live conversation. The files stay in the same session folder.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the pipeline, tools, and database layout.
 

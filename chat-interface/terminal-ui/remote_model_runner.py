@@ -1,25 +1,40 @@
-"""Discover and start the ASUS llama.cpp router over SSH."""
+"""Start and verify the local MLX server and the ASUS llama.cpp router."""
 
+import errno
+import http.client
 import json
 import logging
-from pathlib import PurePosixPath
+from pathlib import Path
 import shlex
+import socket
 import subprocess
-from tempfile import TemporaryFile
+import sys
+from threading import RLock
+from time import monotonic, sleep
+from typing import Any, TextIO
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from services.model_settings import ASUS_FORWARD_PORT, ModelRunner
-from services.sqlite_paths import DATA_DIR
+from services.json_data_handler import read_config
 
 
 logger = logging.getLogger(f"haystack.{__name__}")
 STARTUP_TIMEOUT = 120
 SSH_STARTUP_TIMEOUT = 35
-CONTROL_SOCKET = DATA_DIR / ".asus-model-ssh"
 SSH_OPTIONS = ("-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "IgnoreUnknown=UseKeychain",
                "-o", "UseKeychain=yes")
-MODEL_INVENTORY = r"""find -L "$HOME/models" -maxdepth 1 -type f -iname '*.gguf' -printf '%f\0'"""
+_catalog = read_config(Path(__file__).with_name("model_data.json"))
+_local_runner = _catalog["machines"]["local"]["runner"]
+_remote_server = _catalog["remote_server"]
+MODELS_DIR = Path(_catalog["models_directory"]).expanduser()
+HOST = _local_runner["host"]
+PORT = _local_runner["port"]
+BASE_URL = f"http://{HOST}:{PORT}/v1"
+
+_lock = RLock()
+_process: subprocess.Popen | None = None
+_model: Path | None = None
+
 START_ROUTER = """
 set -eu
 host=$1
@@ -30,15 +45,11 @@ if curl --noproxy '*' -fsS --max-time 2 "$url" >/dev/null 2>&1; then
     echo "Existing llama.cpp router is responding"
     exit 0
 fi
-bin=$(find "$HOME/llama.cpp" -type f -name llama-server -exec test -x {} \\; -print -quit)
-if [ -z "$bin" ]; then
-    echo "llama-server not found under ~/llama.cpp" >&2
-    exit 1
-fi
-test -d "$HOME/models" || { echo "Model directory ~/models not found" >&2; exit 1; }
+bin=$4
+models_dir=$5
 log="$HOME/llama-$port.log"
 nohup flock -n "$HOME/.llama-$port.lock" "$bin" \\
-    --models-dir "$HOME/models" --models-max 1 --jinja \\
+    --models-dir "$models_dir" --models-max 1 --jinja \\
     --host "$host" --port "$port" --threads -1 --threads-batch "$(nproc)" \\
     --n-gpu-layers auto --fit on --ctx-size "$3" --batch-size 512 --ubatch-size 128 \\
     --flash-attn auto --parallel 1 >>"$log" 2>&1 </dev/null &
@@ -76,119 +87,220 @@ def request_json(url: str, timeout: float, body: dict | None = None) -> dict:
             raise RuntimeError(f"{url} returned HTTP {error.code}: {error.read(1000).decode(errors='replace')}") from error
 
 
-def run_ssh(runner: ModelRunner, command: str, script: str | None = None) -> str:
+def run_ssh(runner: dict[str, Any], command: str, script: str) -> str:
     """Run a remote command with the Mac's existing OpenSSH authentication."""
+    target = runner["ssh_target"]
     try:
         result = subprocess.run(
-            ["ssh", *SSH_OPTIONS, runner.ssh_target, command],
-            input=script, stdin=subprocess.DEVNULL if script is None else None,
+            ["ssh", *SSH_OPTIONS, target, command],
+            input=script,
             capture_output=True, text=True, timeout=SSH_STARTUP_TIMEOUT
         )
 
     except subprocess.TimeoutExpired as error:
-        raise TimeoutError(f"SSH command on {runner.ssh_target} timed out.") from error
+        raise TimeoutError(f"SSH command on {target} timed out.") from error
 
     if result.returncode:
-        raise RuntimeError(f"SSH command on {runner.ssh_target} failed: {result.stderr.strip()}")
+        raise RuntimeError(f"SSH command on {target} failed: {result.stderr.strip()}")
 
     return result.stdout
 
 
-def discover_remote_models(runner: ModelRunner) -> tuple[str, ...]:
-    """List standalone GGUF files without starting llama.cpp or opening an API connection."""
-    files = run_ssh(runner, MODEL_INVENTORY).split("\0")
-    models = {PurePosixPath(filename).stem for filename in files
-              if filename.lower().endswith(".gguf") and not filename.lower().startswith("mmproj")}
-    if not models:
-        raise RuntimeError(f"No GGUF files found in ~/models on {runner.name}")
-
-    return tuple(sorted(models))
-
-
-def forward_is_running(runner: ModelRunner) -> bool:
-    if not CONTROL_SOCKET.exists():
-        return False
-
-    result = subprocess.run(
-        ["ssh", *SSH_OPTIONS, "-S", str(CONTROL_SOCKET), "-O", "check", runner.ssh_target],
-        stdin=subprocess.DEVNULL, capture_output=True, timeout=5
-    )
-
-    return result.returncode == 0
-
-
-def ensure_forward(runner: ModelRunner) -> None:
-    """Reuse or start a persistent loopback-only forward to the ASUS API."""
-    if forward_is_running(runner):
+def run_selected_model_if_not_running(runner: dict[str, Any]) -> None:
+    """Reuse a reachable router or start it on the ASUS over SSH."""
+    url = f"{runner['api_base_url']}/models"
+    try:
+        request_json(url, 4)
         return
 
-    CONTROL_SOCKET.parent.mkdir(parents=True, exist_ok=True)
-    forward = f"127.0.0.1:{ASUS_FORWARD_PORT}:{runner.host}:{runner.port}"
-    with TemporaryFile() as errors:
-        result = subprocess.run(
-            ["ssh", *SSH_OPTIONS, "-fNM", "-S", str(CONTROL_SOCKET), "-o", "ExitOnForwardFailure=yes",
-             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-L", forward, runner.ssh_target],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors, timeout=15
-        )
-        if result.returncode and not forward_is_running(runner):
-            errors.seek(0)
-            detail = errors.read().decode(errors="replace").strip()
-            raise RuntimeError(f"Could not open SSH forward on 127.0.0.1:{ASUS_FORWARD_PORT}: {detail}")
+    except (URLError, ConnectionError, TimeoutError):
+        logger.info("Starting llama.cpp if needed on %s", runner['name'])
 
-    logger.info("SSH forward ready at %s for %s", runner.api_base_url, runner.name)
-
-
-def list_models(runner: ModelRunner) -> dict[str, str]:
-    """Map GGUF filenames and model identifiers to the API's exact IDs."""
-    result = request_json(f"{runner.api_base_url}/models", 4)
-    models = {}
-    for item in result.get("data", []):
-        if not isinstance(item, dict) or not isinstance(model_id := item.get("id"), str) or not model_id:
-            continue
-
-        models[model_id] = model_id
-        models.setdefault(PurePosixPath(model_id).name.removesuffix(".gguf"), model_id)
-        path = item.get("path")
-        if isinstance(path, str) and path.lower().endswith(".gguf"):
-            models.setdefault(PurePosixPath(path).stem, model_id)
-
-    if not models:
-        raise RuntimeError(f"No models found through the SSH forward at {runner.api_base_url}/models")
-
-    return models
-
-
-def ensure_remote_models(runner: ModelRunner) -> dict[str, str]:
-    """Check the tunneled API and start the remote router on demand."""
-    ensure_forward(runner)
+    command = shlex.join([
+        "bash", "-s", "--", runner["host"], str(runner["port"]), str(runner["context_window"]),
+        _remote_server["binary"], _remote_server["models_directory"],
+    ])
+    logger.info("%s on %s", run_ssh(runner, command, START_ROUTER).strip(), runner['name'])
     try:
-        return list_models(runner)
+        request_json(url, 4)
 
-    except (URLError, ConnectionResetError, ConnectionRefusedError, TimeoutError):
-        logger.info("Tunneled model API is unavailable. Checking llama.cpp on %s over SSH.", runner.name)
-
-    command = shlex.join(["bash", "-s", "--", runner.host, str(runner.port), str(runner.context_window)])
-    logger.info("%s on %s", run_ssh(runner, command, START_ROUTER).strip(), runner.name)
-    try:
-        return list_models(runner)
-
-    except (URLError, ConnectionResetError, ConnectionRefusedError, TimeoutError) as error:
-        raise RuntimeError(f"llama.cpp responded on {runner.name}, but the SSH forward at "
-                           f"{runner.api_base_url}/models failed. Check SSH TCP forwarding.") from error
+    except (URLError, ConnectionError, TimeoutError) as error:
+        raise RuntimeError(f"llama.cpp is running on {runner['name']}, but {url} is unreachable from this machine") from error
 
 
-def activate_remote_model(runner: ModelRunner, model: str) -> str:
-    """Load the chosen GGUF on demand, verify chat, and return its API model ID."""
-    model_id = ensure_remote_models(runner).get(model)
-    if model_id is None:
-        raise RuntimeError(f"The llama.cpp catalog on {runner.name} does not serve {model}. "
-                           "Check the running router's model directory.")
-
+def verify_model_running(config: dict[str, Any]) -> None:
+    """Verify that the selected API model returns a completion."""
     result = request_json(
-        f"{runner.api_base_url}/chat/completions", STARTUP_TIMEOUT,
-        {"model": model_id, "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1}
+        f"{config['api_base_url']}/chat/completions", STARTUP_TIMEOUT,
+        {"model": config["api_model"], "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1}
     )
-    if not result.get("choices"):
-        raise RuntimeError(f"{runner.name} did not return a completion for {model}")
 
-    return model_id
+    if not result.get("choices"):
+        raise RuntimeError(f"{config['name']} did not return a completion for {config['model']}")
+
+
+def ensure_model_server(model: str | Path, output: TextIO | None = None) -> None:
+    """Reuse a healthy MLX endpoint or start the requested model."""
+    if _server_is_healthy(timeout=1):
+        logger.debug("Reusing healthy MLX server at %s", BASE_URL)
+
+        return
+
+    try:
+        run_model(model, output=output)
+
+    except OSError as error:
+        # A server from another terminal may have started after the health check.
+        if error.errno != errno.EADDRINUSE or not _server_is_healthy(timeout=1):
+            logger.debug("Could not start an MLX server at %s (errno=%s)", BASE_URL, error.errno)
+            raise
+
+        logger.info("Reusing the MLX server that became ready at %s", BASE_URL)
+
+
+def activate_model(model: str, output: TextIO | None = None) -> None:
+    """Start or switch the managed server, or verify the model on an external server."""
+    model_path = MODELS_DIR / model
+    target = model_path.resolve()
+    model_id = str(model_path)
+    with _lock:
+        previous_process = _process
+        if _process is not None and _process.poll() is None and _model != target:
+            run_model(model, terminate_existing=True, output=output)
+        else:
+            ensure_model_server(model, output=output)
+
+        # Health only checks the generator thread. Inference confirms the weights are ready.
+        connection = http.client.HTTPConnection(HOST, PORT, timeout=STARTUP_TIMEOUT)
+        try:
+            connection.request(
+                "POST", "/v1/chat/completions",
+                json.dumps({"model": model_id, "messages": [{"role": "user", "content": "Hi"}],
+                            "max_tokens": 1}),
+                {"Content-Type": "application/json"}
+            )
+            response = connection.getresponse()
+            if response.status != 200:
+                raise RuntimeError(f"The server at {BASE_URL} could not load {model} (HTTP {response.status}).")
+
+            result = json.loads(response.read())
+            if result.get("model") != model_id or not result.get("choices"):
+                raise RuntimeError(f"The server at {BASE_URL} did not confirm that it can serve {model}.")
+
+        except (OSError, RuntimeError, ValueError, http.client.HTTPException):
+            logger.debug("MLX readiness probe failed for %s", model)
+            if _process is not previous_process:
+                stop_model()
+
+            raise
+
+        finally:
+            connection.close()
+
+
+def run_model(
+    model: str | Path, terminate_existing: bool = False, output: TextIO | None = None
+) -> subprocess.Popen:
+    """Start or reuse a local MLX model. Replacing it requires terminate_existing."""
+    global _process, _model
+
+    model_path = (MODELS_DIR / Path(model).expanduser()).resolve()
+    if not (model_path / "config.json").is_file():
+        logger.error("MLX model configuration is missing for %s", model_path.name)
+        raise FileNotFoundError(f"No MLX model config found in {model_path}")
+
+    with _lock:
+        if _process is not None and _process.poll() is None:
+            if _model == model_path:
+                logger.debug("Reusing managed MLX model %s", model_path.name)
+
+                return _process
+
+            if not terminate_existing:
+                logger.warning("MLX server already has a different managed model")
+                raise RuntimeError(f"Model {_model} is already running on {BASE_URL}")
+
+            stop_model()
+
+        logger.info("Starting MLX model %s at %s", model_path.name, BASE_URL)
+        # An existing listener could answer the new server's health check.
+        with socket.socket() as port_check:
+            port_check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            port_check.bind((HOST, PORT))
+
+        _process = subprocess.Popen(
+            [
+                sys.executable,
+                "-u",
+                "-m",
+                "mlx_lm.server",
+                "--model",
+                str(model_path),
+                "--host",
+                HOST,
+                "--port",
+                str(PORT),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT if output is not None else None,
+        )
+        _model = model_path
+
+        try:
+            _wait_until_ready(_process, model_path)
+
+        except BaseException:
+            logger.exception("MLX model %s did not start", model_path.name)
+            stop_model()
+            raise
+
+        logger.info("MLX model %s is ready", model_path.name)
+
+        return _process
+
+
+def stop_model() -> None:
+    """Stop the MLX server started by run_model and wait for it to exit."""
+    global _process, _model
+
+    with _lock:
+        if _process is not None and _process.poll() is None:
+            logger.info("Stopping managed MLX server")
+            _process.terminate()
+            try:
+                _process.wait(timeout=5)
+
+            except subprocess.TimeoutExpired:
+                logger.warning("MLX server did not stop in time; terminating it")
+                _process.kill()
+                _process.wait()
+
+        _process = None
+        _model = None
+
+
+def _wait_until_ready(process: subprocess.Popen, model: Path) -> None:
+    deadline = monotonic() + STARTUP_TIMEOUT
+    while (remaining := deadline - monotonic()) > 0:
+        return_code = process.poll()
+        if return_code is not None:
+            raise RuntimeError(f"MLX server for {model} exited with status {return_code}")
+
+        if _server_is_healthy(timeout=min(1, remaining)) and process.poll() is None:
+            return
+
+        sleep(min(0.1, max(0, deadline - monotonic())))
+
+    raise TimeoutError(f"MLX server for {model} did not become ready at {BASE_URL}")
+
+
+def _server_is_healthy(timeout: float) -> bool:
+    connection = http.client.HTTPConnection(HOST, PORT, timeout=timeout)
+    try:
+        connection.request("GET", "/health")
+        return connection.getresponse().status == 200
+    except:
+        return False
+    finally:
+        connection.close()

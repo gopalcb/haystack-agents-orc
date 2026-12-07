@@ -1,5 +1,7 @@
 Flask
 beautifulsoup4
+boto3
+delegator.py==0.1.1
 haystack-ai>=3.5,<4
 httpx
 jsonschema
@@ -11,4 +13,3 @@ prompt-toolkit>=3,<4
 PyYAML
 requests
 rich
-sqlite-utils

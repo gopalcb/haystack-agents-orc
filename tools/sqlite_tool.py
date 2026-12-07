@@ -1,14 +1,14 @@
 from contextlib import closing
 import json
 import logging
+from pathlib import Path
 import sqlite3
 from typing import Annotated
 
-from services.chat_activity import set_tool_outcome
-from services.sqlite_paths import DATA_DIR
+from services import PROJECT_ROOT
 
 
-DB_PATH = DATA_DIR / "data.db"
+DB_PATH = PROJECT_ROOT / "data" / "data.db"
 logger = logging.getLogger(f"haystack.{__name__}")
 
 
@@ -30,34 +30,46 @@ def get_latest_username() -> str | None:
     return None
 
 
-def run_query(query: Annotated[str, "Valid SQLite SQL query to execute."]) -> str:
-    """Execute a statement on data/data.db and return rows, a write result, or a structured error."""
+def run_query(
+    query: Annotated[str, "Valid SQLite SQL query to execute."],
+    parameters: list[str | int | float | None] | None = None,
+    database: str | None = None,
+    create: bool = False
+) -> str:
+    """Validate and execute one approved SQLite statement with optional bound parameters."""
     logger.info("SQLite query started")
+    path = Path(database).expanduser().resolve() if database else DB_PATH
+    connection = path.as_uri() + ("?mode=rwc" if create or not database else "?mode=rw")
+    values = parameters or []
     try:
-        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(DB_PATH)) as conn, conn:
+        if create or not database:
+            path.parent.mkdir(parents=True, exist_ok=True)
+
+        with closing(sqlite3.connect(connection, uri=True)) as conn, conn:
             conn.row_factory = sqlite3.Row
-            cursor = conn.execute(query)
+            if not query.lstrip().upper().startswith("EXPLAIN"):
+                conn.execute(f"EXPLAIN {query}", values).close()
+
+            cursor = conn.execute(query, values)
 
             if cursor.description:
                 rows = [dict(row) for row in cursor.fetchall()]
                 logger.info("SQLite query returned %d row(s)", len(rows))
-                set_tool_outcome(f"{len(rows)} {'row' if len(rows) == 1 else 'rows'}")
 
                 return json.dumps(rows, indent=2, default=str)
 
             rowcount = cursor.rowcount
             logger.info("SQLite statement completed (rowcount=%d)", rowcount)
 
-        outcome = f"{rowcount} rows affected" if rowcount >= 0 else "statement completed"
-        set_tool_outcome(outcome)
+
+        if rowcount < 0:
+            return f"Success ({path})"
 
         return f"Success ({rowcount} rows affected)"
 
     except (OSError, sqlite3.Error) as error:
         reason = getattr(error, "sqlite_errorname", type(error).__name__)
         logger.warning("SQLite query failed (%s)", reason)
-        set_tool_outcome(reason, failed=True)
 
         message = str(error)
         category = "database operation failed"

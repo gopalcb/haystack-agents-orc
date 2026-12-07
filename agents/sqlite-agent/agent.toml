@@ -1,4 +1,0 @@
-description = "Execute SQLite queries and manage records in the local database, including local_apps."
-context_files = ["sqlite-ops-instructions.md"]
-tools = ["run_query", "reset_conversation"]
-error_agent = "error-resolution-agent"

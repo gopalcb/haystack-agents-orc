@@ -1,0 +1,82 @@
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import uuid
+import logging
+from haystack import Pipeline
+from haystack.dataclasses import ChatMessage
+from .haystack_factory import main_agent_pipeline
+
+
+logger = logging.getLogger(f"agent_runtime.{__name__}")
+
+
+@dataclass
+class SessionRecord:
+    session_id: str
+    messages: list[ChatMessage] = field(default_factory=list)
+    updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+@dataclass
+class RuntimeWrapper:
+    session_id: str = None
+    runtime: SessionRuntime = None
+    message: str = None
+    reply: str = None
+
+
+class SessionRuntime:
+    def __init__(self, pipeline: Pipeline) -> None:
+        self.pipeline = pipeline
+        self._sessions: dict[str, SessionRecord] = {}
+
+    def run_turn(self, message: str, session_id: str) -> tuple[str, str]:
+        record = self._sessions.setdefault(session_id, SessionRecord(session_id=session_id))
+
+        logger.info(f"Running turn for session_id: {session_id}")
+        result = self.pipeline.run({
+            "message": message,
+            "history": record.messages,
+        })
+        logger.info(f"Turn result: {result}")
+
+        agent_out = result["agent"]
+        record.messages = agent_out["messages"]
+        record.updated_at = datetime.now(timezone.utc).isoformat()
+
+        reply = agent_out["last_message"].text or ""
+        return session_id, reply
+
+    def get_history(self, session_id: str) -> list[ChatMessage]:
+        record = self._sessions.get(session_id)
+        return list(record.messages) if record else []
+
+    def clear_session(self, session_id: str) -> None:
+        self._sessions.pop(session_id, None)
+
+
+def invoke_runtime(message: str, runtime_wrapper: RuntimeWrapper) -> RuntimeWrapper:
+    try:
+        logger.info(f"Invoking runtime with message: {message}")
+        if not runtime_wrapper:
+            raise ValueError("RuntimeWrapper must be provided")
+
+        if runtime_wrapper.runtime is None:
+            pipeline = main_agent_pipeline()
+            runtime = SessionRuntime(pipeline)
+
+        session_id = runtime_wrapper.session_id or uuid.uuid4().hex
+        logger.info(f"Using session_id: {session_id}")
+
+        session_id, reply = runtime.run_turn(message, session_id)
+        logger.info(f"Turn final result: {reply}")
+
+        runtime_wrapper.session_id = session_id
+        runtime_wrapper.runtime = runtime
+        runtime_wrapper.message = message
+        runtime_wrapper.reply = reply
+        return runtime_wrapper
+
+    except Exception as e:
+        logger.exception("Error during runtime invocation")
+        raise e

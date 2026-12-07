@@ -9,8 +9,11 @@ wheels/
 # Virtual environments
 .venv
 
-# Runtime logs
+# Runtime archives
+/.runtime/
 logs/*.log
+/storage-and-analytics/logs/
+/storage-and-analytics/turns/
 
 # Generated captures, crawls, and articles
 /agents/web-search-agent/web-data/
@@ -23,6 +26,8 @@ data/*.db-*
 
 # Machine-specific model API configuration
 /model-config.json
+/config/model-config.json
+/config/silo-credentials.json
 
 # OpenSSH control socket for the ASUS model runner
 /data/.asus-model-ssh

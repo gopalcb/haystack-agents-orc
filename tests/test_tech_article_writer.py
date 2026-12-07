@@ -24,7 +24,7 @@ crawler = import_module("agents.web-search-agent.web_crawler")
 class ArticleWriterTest(unittest.TestCase):
     def test_router_searches_crawls_and_saves_qwen_9b_article(self) -> None:
         router = import_module("agents.router-agent.agent")
-        chat, _, _ = create_chat_session(router.pipeline)
+        chat, _, _ = create_chat_session(router.build_agent())
         brief = "Write about Python's context managers for developers."
         official = "https://docs.python.org/3/reference/datamodel.html"
         other = "https://example.org/guide"
@@ -54,7 +54,7 @@ class ArticleWriterTest(unittest.TestCase):
         with (
             TemporaryDirectory() as directory,
             patch.object(writer, "ARTICLES_DIR", Path(directory)),
-            patch.object(haystack_factory, "load_config", return_value=None),
+            patch.object(haystack_factory, "load_model_config", return_value=None),
             patch.dict(sys.modules, {"haystack_integrations.components.websearch.ddgs": None}),
             patch.object(search_agent.requests, "post", return_value=search_page) as search,
             patch.object(crawler, "getaddrinfo", return_value=[

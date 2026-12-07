@@ -1,3 +1,0 @@
-description = "Route requests to registered specialists."
-context_files = ["router-agent-instructions.md"]
-routable = false

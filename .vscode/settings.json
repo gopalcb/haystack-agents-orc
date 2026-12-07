@@ -1,0 +1,9 @@
+{
+    "python.defaultInterpreterPath": "${workspaceFolder}/.venv",
+    "python.analysis.extraPaths": [
+        // "${workspaceFolder}",
+        // "${workspaceFolder}/chat-interface/terminal-ui",
+        // "${workspaceFolder}/services"
+        "*"
+    ]
+}

@@ -1,6 +1,6 @@
 # ASUS model runner plan
 
-1. List the ASUS machine's installed GGUF models in `~/models` over SSH. Show them in the existing model picker before starting inference. Keep the Mac's local MLX discovery in the same picker.
-2. On ASUS model confirmation, reuse or start llama.cpp on port 6669 over SSH. Open an SSH forward on Mac loopback port 16669, resolve the selected GGUF against the server catalog, and make a short completion with that model.
-3. Save the remote address, verified model ID, and forwarded API URL in the existing SQLite and JSON settings. Reopen the forward before chat requests as needed and preserve the previous selection if verification fails.
-4. Test SSH inventory, router and tunnel startup, model selection, persistence, error reporting, and the existing Mac picker. Verify the actual ASUS flow if the workspace can reach SSH.
+1. List the ASUS GGUF model IDs in the static model catalog alongside the local MLX models.
+2. Connect directly to `http://192.168.68.50:6669/v1` and start llama.cpp over SSH if the API is unavailable. Verify a selection with a short completion using its served model ID.
+3. Save the verified selection as JSON and resolve the runner's current address from the catalog when loading it. Preserve the previous selection if verification fails.
+4. Test direct API selection, persistence, error reporting, and the local MLX picker.

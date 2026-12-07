@@ -1,0 +1,14 @@
+[
+  {
+    "id": "sqlite_agent",
+    "directory": "sqlite-agent",
+    "description": "Read or save table data and create SQLite databases or tables.",
+    "tools": ["propose_query"]
+  },
+  {
+    "id": "terminal_agent",
+    "directory": "terminal-agent",
+    "description": "Find the appropriate local terminal command and show its result after user approval.",
+    "tools": ["propose_command"]
+  }
+]

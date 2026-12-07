@@ -10,7 +10,7 @@ from haystack import tracing
 from haystack.dataclasses import ChatMessage
 import requests
 
-from services.haystack_factory import active_model, create_registered_agent, load_agent_profile
+from services.haystack_factory import create_registered_agent, load_agent_profile
 
 
 AGENT_ID = "web-search-agent"
@@ -172,9 +172,8 @@ def find_reference_urls(brief: str) -> list[str]:
 
     with tracing.tracer.trace("haystack.agent.step.tool", tags={"haystack.tool.name": "web_search_agent"}):
         searcher = create_registered_agent(AGENT_ID, load_agent_profile(AGENT_ID))
-        generation = {"max_tokens": 2048} if active_model.get() else SEARCH_GENERATION
         prompt = json.dumps({"request": "search", "brief": brief}, ensure_ascii=False)
-        result = searcher.run(messages=[ChatMessage.from_user(prompt)], generation_kwargs=generation)
+        result = searcher.run(messages=[ChatMessage.from_user(prompt)], generation_kwargs=SEARCH_GENERATION)
         query = " ".join((result["last_message"].text or "").split()).strip('"')[:300]
         if not query:
             logger.warning("The search model returned no query (%s). Using the article brief.", result.get("exit_reason"))
@@ -186,7 +185,7 @@ def find_reference_urls(brief: str) -> list[str]:
 
         numbered = {index: candidate for index, candidate in enumerate(candidates, start=1)}
         prompt = json.dumps({"request": "ranking", "brief": brief, "candidates": numbered}, ensure_ascii=False)
-        result = searcher.run(messages=[ChatMessage.from_user(prompt)], generation_kwargs=generation)
+        result = searcher.run(messages=[ChatMessage.from_user(prompt)], generation_kwargs=SEARCH_GENERATION)
         reply = (result["last_message"].text or "").strip()
         try:
             ranking = json.loads(reply.removeprefix("```json").removeprefix("```").removesuffix("```").strip())

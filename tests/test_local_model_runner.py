@@ -1,9 +1,12 @@
 import json
+import sys
 import unittest
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-from services.local_model_runner import BASE_URL, MODELS_DIR, run_model, stop_model
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "chat-interface" / "terminal-ui"))
+
+from remote_model_runner import BASE_URL, MODELS_DIR, run_model, stop_model
 
 
 def _complete(model: Path) -> None:

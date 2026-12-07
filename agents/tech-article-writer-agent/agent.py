@@ -12,7 +12,6 @@ from haystack.core.errors import PipelineRuntimeError
 from haystack.dataclasses import ChatMessage
 import requests
 
-from services.chat_activity import set_tool_outcome
 from services.haystack_factory import create_pipeline, create_registered_agent
 
 
@@ -131,11 +130,9 @@ def run_workflow(brief: str, profile: dict[str, Any]) -> dict[str, Any]:
     except PipelineRuntimeError as error:
         cause = error.__cause__ or error
         logger.exception("Technical article workflow failed in %s", error.component_name or "the pipeline")
-        set_tool_outcome("article generation failed", failed=True)
         detail = f"{type(cause).__name__}: {cause}"
 
         return {"last_message": ChatMessage.from_assistant(f"Could not save a technical article. {detail}"), "exit_reason": "error"}
 
-    set_tool_outcome("article saved")
 
     return {"last_message": ChatMessage.from_assistant(f"Article saved to `{path}`."), "exit_reason": "text"}

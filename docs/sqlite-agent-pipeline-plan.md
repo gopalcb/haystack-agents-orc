@@ -3,7 +3,7 @@
 ## Service review
 
 - `services/haystack_factory.py` already builds Haystack agents and pipelines and loads Markdown instructions. Its legacy session helper imports a database module that does not exist, which blocks reuse of the factory. The context loader also depends on the current working directory and joins individual characters with its section separator.
-- `services/local_model_runner.py` manages the MLX server on port 8080. The SQLite agent already connects to that endpoint and can continue using a separately started server.
+- `chat-interface/terminal-ui/remote_model_runner.py` manages the MLX server on port 8080. The SQLite agent already connects to that endpoint and can continue using a separately started server.
 - `services/sqlite_database.py` stores records in `data/multi_agent_system.db`. The query tool executes SQL against `data/data.db`.
 - `services/logger.py` configures logging for the shared service and its SSE stream. The Haystack factory already configures tracing for the agent pipeline.
 

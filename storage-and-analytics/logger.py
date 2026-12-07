@@ -1,17 +1,21 @@
 from datetime import datetime
+import fcntl
 import logging
 from pathlib import Path
 import queue
 import threading
 import uuid
 
+from boto3.exceptions import S3UploadFailedError
+from botocore.exceptions import BotoCoreError, ClientError
 from flask import Response, stream_with_context
 from haystack import tracing
 from haystack.tracing.logging_tracer import LoggingTracer
 
-from .chat_activity import ActivityTracer
 
-LOG_PATH = Path(__file__).resolve().parents[1] / "logs"
+from . import silo_storage
+
+LOG_PATH = silo_storage.LOGS_PATH
 LOG_LEVEL = logging.INFO
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -37,7 +41,9 @@ def setup_logger(
     logger.setLevel(level)
     logger.propagate = False
 
-    logger.handlers.clear()
+    for handler in logger.handlers[:]:
+        logger.removeHandler(handler)
+        handler.close()
 
     formatter = logging.Formatter(fmt=LOG_FORMAT, datefmt=DATE_FORMAT)
 
@@ -50,7 +56,9 @@ def setup_logger(
     run_file = log_path / f"{name}_{run_id}.log"
     try:
         log_path.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.FileHandler(filename=run_file, encoding="utf-8")
+        with silo_storage.lock_directory(log_path):
+            file_handler = logging.FileHandler(filename=run_file, encoding="utf-8")
+            fcntl.flock(file_handler.stream, fcntl.LOCK_EX)
 
     except OSError:
         logger.exception("Could not create run log at %s", run_file)
@@ -95,7 +103,7 @@ def attach_haystack_logging(
     silence_noisy_loggers(level=noisy_level)
 
     tracing.tracer.is_content_tracing_enabled = enable_content_tracing
-    tracing.enable_tracing(tracer if tracer is not None else ActivityTracer())
+    tracing.enable_tracing(tracer if tracer is not None else LoggingTracer())
 
     return haystack_logger
 
@@ -128,6 +136,7 @@ class QueueLogHandler(logging.Handler):
         with self._lock:
             snapshot = list(self.history)
             self.subscribers.append(q)
+            
         return snapshot, q
 
     def recent(self, limit: int) -> list[str]:
@@ -158,9 +167,44 @@ def attach_stream_handler(
 
 
 # --- Integration with App Logger, Haystack, and SSE Stream ---
-logger, run_file = setup_logger(name="my_service")
+logger = logging.getLogger("my_service")
+run_file: Path | None = None
 log_handler = attach_stream_handler(logger)
 attach_haystack_logging(logger, level=LOG_LEVEL)
+
+
+def start_run_log() -> Path:
+    """Open a fresh run file if the previous CLI invocation closed its log."""
+    global run_file, log_handler
+    if run_file is None:
+        _, run_file = setup_logger(logger.name, log_path=LOG_PATH)
+        log_handler = attach_stream_handler(logger)
+        attach_haystack_logging(logger, level=LOG_LEVEL)
+
+    return run_file
+
+
+def finish_run_log() -> None:
+    """Close the live log before publishing and uploading it."""
+    global run_file
+    if run_file is None:
+        return
+
+    completed = run_file
+    run_file = None
+    haystack_logger = logging.getLogger("haystack")
+    try:
+        for handler in logger.handlers[:]:
+            if isinstance(handler, logging.FileHandler):
+                haystack_logger.removeHandler(handler)
+                logger.removeHandler(handler)
+                handler.close()
+                silo_storage.save_logs(completed)
+                return
+
+    except (BotoCoreError, ClientError, OSError, S3UploadFailedError, ValueError) as error:
+        logger.warning("Could not archive run log %s to S3 (%s)", completed.name, type(error).__name__)
+
 
 _stop_event = threading.Event()
 _worker_thread: threading.Thread | None = None
@@ -169,8 +213,9 @@ _worker_thread: threading.Thread | None = None
 def _background_job(interval_seconds: float = INTERVAL_SECONDS) -> None:
     """Simulated background task that writes logs on an interval."""
     step = 1
+    path = start_run_log()
     while not _stop_event.is_set():
-        logger.info("Worker step %d written to %s", step, run_file.name)
+        logger.info("Worker step %d written to %s", step, path.name)
         if step % 3 == 0:
             logger.warning("Checkpoint warning at step %d", step)
 
