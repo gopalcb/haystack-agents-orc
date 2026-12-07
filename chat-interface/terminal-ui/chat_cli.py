@@ -44,7 +44,7 @@ from command_handler import (
     open_inline_models,
 )
 import model_config
-from remote_model_runner import stop_model
+from remote_model_runner import ensure_model_server, stop_model
 from stream_logs import LOG_PANE_HISTORY_LIMIT, create_log_panel, follow_log_panel
 from services import PROJECT_ROOT
 from services.agent_runtime import RuntimeWrapper, invoke_runtime
@@ -55,6 +55,21 @@ LOG_DIVIDER_WIDTH = 1
 WORKING_TEXT = "working..."
 console = Console()
 logger = logging.getLogger("haystack.chat_cli")
+
+
+def submit_prompt(
+    message: str, runtime: RuntimeWrapper, log_path: Path, config: dict
+) -> RuntimeWrapper:
+    if config["backend"] == "mlx":
+        try:
+            with log_path.open("a", encoding="utf-8") as output:
+                ensure_model_server(config["model"], output=output)
+
+        except Exception:
+            logger.exception("Could not prepare the saved MLX runner at %s", config["api_base_url"])
+            raise
+
+    return invoke_runtime(message, runtime)
 
 
 def run_interactive(
@@ -117,7 +132,7 @@ def run_interactive(
         nonlocal runtime
         animation = app.create_background_task(animate_loader())
         try:
-            runtime = await asyncio.to_thread(invoke_runtime, message, runtime)
+            runtime = await asyncio.to_thread(submit_prompt, message, runtime, log_path, model_picker.config)
 
         except Exception as error:
             display(format_reply(error))
@@ -316,7 +331,7 @@ def run_inline(runtime: RuntimeWrapper, model_picker: model_config.ModelPicker, 
 
         with status:
             try:
-                runtime = invoke_runtime(user_input, runtime)
+                runtime = submit_prompt(user_input, runtime, log_path, model_picker.config)
 
             except Exception as error:
                 response = error

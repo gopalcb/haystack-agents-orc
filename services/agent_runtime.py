@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import uuid
@@ -7,7 +6,7 @@ import logging
 from haystack import Pipeline
 from haystack.dataclasses import ChatMessage
 
-logger = logging.getLogger(f"agent_runtime.{__name__}")
+logger = logging.getLogger(f"app.agent_runtime")
 
 
 @dataclass
@@ -41,7 +40,9 @@ class SessionRuntime:
         logger.info(f"Turn result: {result}")
 
         agent_out = result["agent"]
-        record.messages = agent_out["messages"]
+        messages = agent_out["messages"]
+        # Haystack prepends the configured system prompt on each turn.
+        record.messages = messages[1:] if messages and messages[0].is_from("system") else messages
         record.updated_at = datetime.now(timezone.utc).isoformat()
 
         reply = agent_out["last_message"].text or ""

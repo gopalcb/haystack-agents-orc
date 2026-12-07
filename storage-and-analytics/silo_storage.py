@@ -17,26 +17,32 @@ from boto3.exceptions import S3UploadFailedError
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import STORAGE_DIR
+from config import (
+    PROJECT_ROOT, 
+    STORAGE_DIR,
+    RUNTIME_DIR,
+    TURN_DIR,
+    load_silo_config,
+    save_json
+)
+
+from . import PROJECT_ROOT, STORAGE_DIR
 from .json_data_handler import read_config, save_config
 
 logger = logging.getLogger(f"haystack.{__name__}")
 
-_silo_settings = read_config("silo.json")
-ARCHIVE_BUCKET = _silo_settings["bucket"]
-LOGS_PATH = STORAGE_DIR / "logs"
-TURNS_PATH = STORAGE_DIR / "turns"
+
+SILO_CONFIG = load_silo_config()
+BUCKET_NAME = SILO_CONFIG["bucket"]
 
 
 @cache
 def _s3_client():
-    credentials = read_config("silo-credentials.json")
-
     return boto3.client(
         "s3",
-        endpoint_url=_silo_settings["endpoint_url"],
-        aws_access_key_id=credentials.get("aws_access_key_id"),
-        aws_secret_access_key=credentials.get("aws_secret_access_key"),
+        endpoint_url=SILO_CONFIG["endpoint_url"],
+        aws_access_key_id=SILO_CONFIG["aws_access_key_id"],
+        aws_secret_access_key=SILO_CONFIG["aws_secret_access_key"],
         config=Config(
             s3={"addressing_style": "path"}, 
             connect_timeout=2, 
@@ -160,63 +166,22 @@ def read_data(bucket_name: str, partition_path: str = "") -> dict[str, Any]:
     return results
 
 
-@contextmanager
-def lock_directory(path: Path) -> Iterator[None]:
-    """Serialize archive scans and the creation of active run logs."""
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-        yield
-
-    finally:
-        os.close(descriptor)
+def upload_log_file_silo_bucket(file_path: str | Path) -> None:
+    save_data(BUCKET_NAME, "logs", {
+        "data_type": "file",
+        "value": file_path
+    })
 
 
-def _archive_files(directory: Path, suffix: str, partition: str) -> None:
-    """Retry closed files and keep the newest local copy after uploading."""
-    if not directory.exists():
-        return
-
-    with lock_directory(directory):
-        files = sorted(
-            (file for file in directory.glob(f"*{suffix}") if not file.is_symlink() and file.is_file()),
-            key=lambda file: (file.stat().st_mtime_ns, file.name),
-            reverse=True,
-        )
-        prefix = None
-        for file in files:
-            with file.open("rb") as source:
-                try:
-                    fcntl.flock(source, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-                except BlockingIOError:
-                    continue
-
-                keep_local = prefix is None
-                if keep_local:
-                    prefix = create_partition(ARCHIVE_BUCKET, partition)
-
-                _s3_client().upload_file(str(file), ARCHIVE_BUCKET, f"{prefix}{file.name}")
-                if not keep_local:
-                    file.unlink()
-
-
-def save_logs(file_path: str | Path | None = None) -> None:
-    directory = LOGS_PATH if file_path is None else Path(file_path).parent
-    _archive_files(directory, ".log", _silo_settings["logs_prefix"])
-
-
-def save_turn_data(file_path: str | Path) -> None:
-    _archive_files(Path(file_path).parent, ".json", _silo_settings["turns_prefix"])
+def upload_turn_file_silo_bucket(file_path: str | Path) -> None:
+    save_data(BUCKET_NAME, "turns", {
+        "data_type": "file",
+        "value": file_path
+    })
 
 
 def write_turn(record: dict) -> None:
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    path = TURNS_PATH / f"{timestamp}_{record['id']}.json"
-    save_config(path, record)
-
-    try:
-        save_turn_data(path)
-
-    except (BotoCoreError, ClientError, OSError, S3UploadFailedError, ValueError) as error:
-        logger.warning("Could not archive turn %s to S3 (%s)", record["id"], type(error).__name__)
+    path = TURN_DIR / f"{timestamp}_{record['id']}.json"
+    save_json(path, record)
+    upload_turn_file_silo_bucket(path)

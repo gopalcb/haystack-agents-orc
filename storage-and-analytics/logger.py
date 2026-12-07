@@ -12,6 +12,13 @@ from flask import Response, stream_with_context
 from haystack import tracing
 from haystack.tracing.logging_tracer import LoggingTracer
 
+from config import (
+    PROJECT_ROOT, 
+    RUNTIME_DIR,
+    LOGS_DIR,
+    TURN_DIR
+)
+
 
 from . import silo_storage
 
@@ -20,22 +27,13 @@ LOG_LEVEL = logging.INFO
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
-NOISY_LOGGERS = (
-    "httpx",
-    "httpcore",
-    "openai",
-    "urllib3",
-)
+NOISY_LOGGERS = ("httpx", "httpcore", "openai", "urllib3")
 
 MAX_HISTORY = 1000
 INTERVAL_SECONDS = 2.0
 
 
-def setup_logger(
-    name: str,
-    level: int = LOG_LEVEL,
-    log_path: Path = LOG_PATH
-) -> tuple[logging.Logger, Path]:
+def setup_logger(name: str, level=LOG_LEVEL) -> tuple:
     """Configure and return a logger with console and per-run file handlers."""
     logger = logging.getLogger(name)
     logger.setLevel(level)
@@ -53,10 +51,10 @@ def setup_logger(
     logger.addHandler(console_handler)
 
     run_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-    run_file = log_path / f"{name}_{run_id}.log"
+    run_file = LOG_PATH / f"{name}_{run_id}.log"
     try:
-        log_path.mkdir(parents=True, exist_ok=True)
-        with silo_storage.lock_directory(log_path):
+        LOG_PATH.mkdir(parents=True, exist_ok=True)
+        with silo_storage.lock_directory(LOG_PATH):
             file_handler = logging.FileHandler(filename=run_file, encoding="utf-8")
             fcntl.flock(file_handler.stream, fcntl.LOCK_EX)
 
@@ -71,11 +69,8 @@ def setup_logger(
     return logger, run_file
 
 
-def silence_noisy_loggers(
-    logger_names: tuple[str, ...] = NOISY_LOGGERS,
-    level: int = logging.WARNING
-) -> None:
-    """Lower log verbosity on verbose HTTP/client libraries."""
+def silence_noisy_loggers(level: int = logging.WARNING) -> None:
+    logger_names = NOISY_LOGGERS
     for logger_name in logger_names:
         logging.getLogger(logger_name).setLevel(level)
 
@@ -88,7 +83,6 @@ def attach_haystack_logging(
     include_console: bool = True,
     tracer: LoggingTracer | None = None
 ) -> logging.Logger:
-    """Route Haystack, pipeline, and tracer logs into app_logger's handlers."""
     haystack_logger = logging.getLogger("haystack")
     haystack_logger.setLevel(level)
     haystack_logger.propagate = False
@@ -98,19 +92,16 @@ def attach_haystack_logging(
         is_console = isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler)
         if is_console and not include_console:
             continue
+
         haystack_logger.addHandler(handler)
 
     silence_noisy_loggers(level=noisy_level)
-
     tracing.tracer.is_content_tracing_enabled = enable_content_tracing
     tracing.enable_tracing(tracer if tracer is not None else LoggingTracer())
-
     return haystack_logger
 
 
 class QueueLogHandler(logging.Handler):
-    """Pushes formatted log records into subscriber queues for live streaming."""
-
     def __init__(self, max_history: int = MAX_HISTORY) -> None:
         super().__init__()
         self.history: list[str] = []
@@ -136,7 +127,7 @@ class QueueLogHandler(logging.Handler):
         with self._lock:
             snapshot = list(self.history)
             self.subscribers.append(q)
-            
+
         return snapshot, q
 
     def recent(self, limit: int) -> list[str]:
@@ -174,7 +165,7 @@ attach_haystack_logging(logger, level=LOG_LEVEL)
 
 
 def start_run_log() -> Path:
-    """Open a fresh run file if the previous CLI invocation closed its log."""
+    """Open or reuse the standalone log under the runtime directory."""
     global run_file, log_handler
     if run_file is None:
         _, run_file = setup_logger(logger.name, log_path=LOG_PATH)
@@ -199,7 +190,7 @@ def finish_run_log() -> None:
                 haystack_logger.removeHandler(handler)
                 logger.removeHandler(handler)
                 handler.close()
-                silo_storage.save_logs(completed)
+                silo_storage.upload_log_file_silo_bucket(completed)
                 return
 
     except (BotoCoreError, ClientError, OSError, S3UploadFailedError, ValueError) as error:

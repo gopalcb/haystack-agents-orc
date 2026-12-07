@@ -17,11 +17,13 @@ from haystack.tools import ComponentTool, Tool, tool
 from haystack.tools.agent_tool import agent_result_to_string
 from haystack.utils import Secret
 
-from tools.cli_tool import run_cli
-from tools.sqlite_tool import run_query
+from tools.tool_mappings import AGENT_TOOLS
+from config import AGENTS_DIR, load_model_config
+
 
 logger = logging.getLogger(f"haystack.{__name__}")
 
+MODEL_CONFIG = load_model_config()
 
 TOOL_CHOICE = "auto"
 TIMEOUT = 60.0
@@ -29,13 +31,6 @@ TIMEOUT = 60.0
 DEFAULT_MAX_STEPS = 15
 DEFAULT_TCL = 1
 DEFAULT_MODEL_KEY = "Qwen3.5-4B-MLX-4bit"
-
-AGENTS_PATH = Path(__file__).resolve().parents[1] / "agents"
-
-AGENT_TOOLS = {
-    "run_query": tool(run_query), 
-    "run_cli": tool(run_cli)
-}
 
 @dataclass
 class AgentProfile:
@@ -102,7 +97,7 @@ class RegisteredAgent:
 
             return workflow.run_workflow(task, self.profile)
 
-        return create_agent(self.profile, ALL_TOOLS).run(messages=messages)  # CHANGED: passed ALL_TOOLS
+        return create_agent(self.profile, AGENT_TOOLS).run(messages=messages) 
 
     @component.output_types(last_message=ChatMessage, exit_reason=str)
     async def run_async(self, messages: list[ChatMessage]) -> dict[str, Any]:
@@ -110,11 +105,11 @@ class RegisteredAgent:
             return await to_thread(self.run, messages)
 
         self._task(messages)
-        return await create_agent(self.profile, ALL_TOOLS).run_async(messages=messages)  # CHANGED: passed ALL_TOOLS
+        return await create_agent(self.profile, AGENT_TOOLS).run_async(messages=messages) 
 
 
 def load_agent_profiles() -> dict:
-    agents_json_path = AGENTS_PATH / "agents" / "agents.json"
+    agents_json_path = AGENTS_DIR / "agents.json"
     profiles = json.loads(agents_json_path.read_text(encoding="utf-8-sig").strip())
     return {profile["id"]: profile for profile in profiles}
 
@@ -138,7 +133,7 @@ def load_markdown_files(file_dir: Path) -> str:
 
 
 def load_agent_context(agent_id: str) -> dict[str, Any]:
-    agent_dir = (AGENTS_PATH / agent_id).resolve()
+    agent_dir = (AGENTS_DIR / agent_id).resolve()
     agent_documents_dir = (agent_dir / "documents").resolve()
     agent_skills_dir = (agent_dir / "skills").resolve()
 
@@ -202,14 +197,20 @@ def load_agent_tools() -> list[Tool]:
 
 
 def create_chat_generator(profile: AgentProfile, generation_kwargs: dict = {}) -> OpenAIChatGenerator:
+    api_base_url = profile.get("api_base_url")
+    model = profile.get("model_key")
+    if not api_base_url:
+        api_base_url = MODEL_CONFIG["api_base_url"]
+        model = model or MODEL_CONFIG["api_model"]
+
     generation_kwargs = {
         "tool_choice": "auto",
         **generation_kwargs
     }
 
     return OpenAIChatGenerator(
-        model=profile.get("model_key", DEFAULT_MODEL_KEY),
-        api_base_url=profile.get("api_base_url"),
+        model=model or DEFAULT_MODEL_KEY,
+        api_base_url=api_base_url,
         api_key=Secret.from_token("mlx"),
         generation_kwargs=generation_kwargs,
         timeout=profile.get("timeout", TIMEOUT)
@@ -224,7 +225,7 @@ def create_agent(profile: dict[str, Any], tools: dict[str, Tool]) -> Agent:
 
     return Agent(
         chat_generator=create_chat_generator(profile),
-        tools=ALL_TOOLS,  # Allow access to all tools, including other agents
+        tools=AGENT_TOOLS,  # Allow access to all tools, including other agents
         system_prompt=context,
         state_schema=None,
         exit_conditions=exit_conditions,

@@ -1,4 +1,4 @@
-Archive completed run logs from `storage-and-analytics/logs/` to `local-agents-bucket/run-logs/`.
+Archive completed standalone run logs from `.runtime/` to `local-agents-bucket/run-logs/`.
 
 Use `run_cli` with the Local Agents repository as the working directory to run:
 

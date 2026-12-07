@@ -159,7 +159,6 @@ def ensure_model_server(model: str | Path, output: TextIO | None = None) -> None
 
 
 def activate_model(model: str, output: TextIO | None = None) -> None:
-    """Start or switch the managed server, or verify the model on an external server."""
     model_path = MODELS_DIR / model
     target = model_path.resolve()
     model_id = str(model_path)
@@ -205,20 +204,11 @@ def run_model(
     global _process, _model
 
     model_path = (MODELS_DIR / Path(model).expanduser()).resolve()
-    if not (model_path / "config.json").is_file():
-        logger.error("MLX model configuration is missing for %s", model_path.name)
-        raise FileNotFoundError(f"No MLX model config found in {model_path}")
-
     with _lock:
         if _process is not None and _process.poll() is None:
             if _model == model_path:
                 logger.debug("Reusing managed MLX model %s", model_path.name)
-
                 return _process
-
-            if not terminate_existing:
-                logger.warning("MLX server already has a different managed model")
-                raise RuntimeError(f"Model {_model} is already running on {BASE_URL}")
 
             stop_model()
 
