@@ -48,6 +48,7 @@ class SessionRuntime:
         reply = agent_out["last_message"].text or ""
         turn_id = uuid.uuid4().hex
         updated_at = datetime.now(timezone.utc).isoformat()
+
         save_json(session_dir / "turns" / f"{turn_id}.json", {
             "id": turn_id,
             "session_id": session_id,
@@ -72,27 +73,28 @@ class SessionRuntime:
 
 def invoke_runtime(message: str, runtime_wrapper: RuntimeWrapper) -> RuntimeWrapper:
     try:
+        logger.info("[frontier-log] ▪︎ Hit invoke_runtime")
         if not runtime_wrapper:
-            logger.error("[frontier-log] Missing RuntimeWrapper")
+            logger.error("[frontier-log] ✘ ERROR: Missing RuntimeWrapper")
             raise ValueError("RuntimeWrapper must be provided")
 
         if runtime_wrapper.runtime is None:
-            logger.info("[frontier-log] Loading main-agent workflow")
+            logger.info("[frontier-log] ▪︎ Loading main-agent workflow")
             from .haystack_factory import main_agent_pipeline
             runtime_wrapper.runtime = SessionRuntime(main_agent_pipeline())
 
         session_id = runtime_wrapper.session_id or uuid.uuid4().hex
-        logger.info(f"\n[frontier-log] Turn session: '{session_id}'\n")
+        logger.info("[frontier-log] ▪︎ Turn session: '%s'", session_id)
 
         session_id, reply = runtime_wrapper.runtime.run_turn(message, session_id)
 
         runtime_wrapper.session_id = session_id
         runtime_wrapper.message = message
         runtime_wrapper.reply = reply
-        logger.info("[frontier-log] Workflow execution complete")
+        logger.info("[frontier-log] ▪︎ Workflow execution complete")
 
         return runtime_wrapper
 
-    except Exception as e:
-        logger.exception(f"\n[frontier-log] System error running workflow: \n {e}\n")
-        raise e
+    except Exception as error:
+        logger.exception("[frontier-log] ✘ ERROR: System error running workflow: %s", error)
+        raise

@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from functools import lru_cache
 from io import StringIO
+import logging
 from pathlib import Path
 from queue import Empty
 
@@ -74,11 +75,14 @@ class OutputDisplay:
     def drain_frontier_logs(self) -> None:
         while True:
             try:
-                message = frontier_queue.get_nowait()
+                level, message = frontier_queue.get_nowait()
+
             except Empty:
                 return
 
-            self.append(Text(f"{message}"))
+            is_error = level >= logging.ERROR or message.startswith("✘ ERROR:")
+            style = "red" if is_error else "cyan"
+            self.append(Text(f"{message}\n", style=style))
 
     def show(self, entry: RenderableType) -> None:
         self.append(entry)

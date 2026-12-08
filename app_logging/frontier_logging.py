@@ -1,12 +1,9 @@
 import logging
 import queue
-from typing import Any
 from prompt_toolkit.application import Application
 
 
-frontier_queue: queue.Queue[str] = queue.Queue(maxsize=200)
-latest_frontier_line: str = ""
-refined_logs: dict[str, Any] = {}
+frontier_queue: queue.Queue[tuple[int, str]] = queue.Queue(maxsize=200)
 
 
 def extract_frontier_message(message: str) -> str | None:
@@ -24,14 +21,13 @@ class CliFrontierHandler(logging.Handler):
         self._app_holder = app_ref_holder
 
     def emit(self, record: logging.LogRecord) -> None:
-        formatted = self.format(record)
-        cleaned = extract_frontier_message(formatted)
+        cleaned = extract_frontier_message(record.getMessage())
 
         if not cleaned:
             return
-        
+
         try:
-            frontier_queue.put_nowait(cleaned)
+            frontier_queue.put_nowait((record.levelno, cleaned))
         except queue.Full:
             pass
 

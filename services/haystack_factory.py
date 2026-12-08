@@ -86,7 +86,7 @@ class RegisteredAgent:
             raise ValueError("A specialist requires one user message with the task")
 
         msg = messages[0].text
-        logger.info(f"[frontier-log] _task - agent_id: {self.agent_id} - {msg}")
+        logger.info(f"[frontier-log] ▪︎ {self.agent_id.upper()} - Task message: {msg}")
         return msg
 
     @component.output_types(last_message=ChatMessage, exit_reason=str)
@@ -95,22 +95,22 @@ class RegisteredAgent:
         if self.profile.get("workflow"):
             workflow = import_module(f"agents.{self.agent_id}.agent")
 
-            logger.info(f"[frontier-log] run_workflow - agent_id: {self.agent_id}")
+            logger.info(f"[frontier-log] ▪︎ {self.agent_id.upper()} - Run task: {task}")
             return workflow.run_workflow(task, self.profile)
 
-        logger.info(f"[frontier-log] run(messages=messages) - agent_id: {self.agent_id}")
+        logger.info(f"[frontier-log] ▪︎ {self.agent_id.upper()} - Run task: {task}")
         return create_agent(self.profile, list(AGENT_TOOLS.values())).run(messages=messages)
 
     @component.output_types(last_message=ChatMessage, exit_reason=str)
     async def run_async(self, messages: list[ChatMessage]) -> dict[str, Any]:
-        logger.info(f"[frontier-log] run_async - agent_id: {self.agent_id}")
+        logger.info(f"[frontier-log] ▪︎ {self.agent_id.upper()} - Run async task: {messages}")
 
         if self.profile.get("workflow"):
-            logger.info(f"[frontier-log] await to_thread - agent_id: {self.agent_id}")
+            logger.info(f"[frontier-log] ▪︎ {self.agent_id.upper()} - Assign to thread")
             return await to_thread(self.run, messages)
 
         self._task(messages)
-        logger.info(f"[frontier-log] await run_async(messages=messages) - agent_id: {self.agent_id}")
+        logger.info(f"[frontier-log] ▪︎ {self.agent_id.upper()} - Creating runtime agent - Context: {messages}")
         return await create_agent(self.profile, list(AGENT_TOOLS.values())).run_async(messages=messages)
 
 
@@ -181,7 +181,7 @@ def build_agent_tools() -> dict[str, Tool]:
 
 def load_agent_tools() -> list[Tool]:
     tools = []
-    logger.info(f"\t[frontier-log] Loading agent context and tools...")
+    logger.info(f"[frontier-log] ▪︎ Loading agent context and tools...")
 
     agent_mappings = load_agent_profiles()
     for agent_id, profile in agent_mappings.items():
@@ -205,16 +205,18 @@ def create_chat_generator(profile: AgentProfile, generation_kwargs: dict = {}) -
     route_url = route["api_base_url"]
     model = profile.get("model_key") or (DEFAULT_MODEL_KEY if api_base_url else route["model"])
     api_base_url = api_base_url or route_url
+
     if api_base_url.rstrip("/") == route_url.rstrip("/"):
         api_key = resolve_config_key(route.get("api_key"))
         if not api_key:
+            logger.error("[frontier-log] ✘ ERROR: Creating agent: %s", profile.get("id", "unknown").upper())
             raise ValueError("No API key is available for the active model. Configure it in /menus.")
     else:
         api_key = "mlx"
 
-    logger.info(f"\t[frontier-log] API base url: {api_base_url}")
-    logger.info(f"\t[frontier-log] LLM Model: {model}")
-    logger.info(f"\t[frontier-log] Model context window: 12000")
+    logger.info(f"[frontier-log] ▪︎ API base url: {api_base_url}")
+    logger.info(f"[frontier-log] ▪︎ LLM Model: {model}")
+    logger.info(f"[frontier-log] ▪︎ Model context window: 12000")
 
     generation_kwargs = {
         "tool_choice": "auto",
@@ -232,11 +234,11 @@ def create_chat_generator(profile: AgentProfile, generation_kwargs: dict = {}) -
 
 def create_agent(profile: dict[str, Any], tools: list[Tool]) -> Agent:
     """Create an Agent from a registry profile."""
-    context = build_context(profile)  # CHANGED: include loaded documents and skills
+    context = build_context(profile)
     max_agent_steps = profile.get("max_agent_steps", DEFAULT_MAX_STEPS)
     exit_conditions = ["text"]
 
-    logger.info("[frontier-log] Creating agent: %s", profile["id"])
+    logger.info("[frontier-log] ▪︎ Creating agent: %s", profile["id"].upper())
 
     return Agent(
         chat_generator=create_chat_generator(profile),
@@ -270,9 +272,12 @@ def main_agent_pipeline() -> Pipeline:
 
     agent = create_agent(main_agent_profile, list(build_agent_tools().values()))
 
+    logger.info("[frontier-log] ▪︎ Creating main-agent pipeline")
     pipe = Pipeline()
     pipe.add_component("message_builder", ChatTurn())
     pipe.add_component("agent", agent)
     pipe.connect("message_builder.messages", "agent.messages")
+
+    logger.info("[frontier-log] ▪︎ MAIN_AGENT: Warming up main-agent workflow...")
     pipe.warm_up()  # Warm up and return pipeline
     return pipe

@@ -155,7 +155,7 @@ def read_data(bucket_name: str, partition_path: str = "") -> dict[str, Any]:
 
 
 def upload_log_file_silo_bucket(file_path: str | Path) -> None:
-    logger.info(f"[frontier-log] Saving agent run logging to silo: {file_path}")
+    logger.info("[frontier-log] ▪︎ Saving agent run logging to silo: %s", file_path)
     save_data(BUCKET_NAME, SILO_CONFIG["logs_prefix"], {
         "data_type": "file",
         "value": file_path
@@ -179,6 +179,6 @@ def write_turn(record: dict) -> None:
 
     path = session_dir / "turns" / f"{timestamp}_{turn_id}.json"
 
-    logger.info(f"[frontier-log] Saving agent turn output to silo: {path}")
+    logger.info("[frontier-log] ▪︎ Saving agent turn output to silo: %s", path)
     save_json(path, record)
     upload_turn_file_silo_bucket(path)
