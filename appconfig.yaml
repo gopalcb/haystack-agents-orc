@@ -1,7 +1,7 @@
 active_llm_api:
   api_base_url: http://127.0.0.1:8080/v1
   api_key: mlx
-  model: /Users/gb/models/Qwen3.5-4B-MLX-4bit
+  model: /Users/gb/models/Qwen3.5-9B-4bit
 cli_ui:
   menus:
     Create new session:
@@ -41,8 +41,8 @@ cli_ui:
           reasoning:
           - 'Off'
           - 'On'
-          selected: true
-          running: true
+          selected: false
+          running: false
         'GB Macbook Air :: Qwen3.5-9B-4bit':
           function: activate_model
           runner: local
@@ -50,8 +50,8 @@ cli_ui:
           reasoning:
           - 'Off'
           - 'On'
-          selected: false
-          running: false
+          selected: true
+          running: true
         'ASUS ROG :: Qwen3-0.6B-Q4_K_M':
           function: activate_model
           runner: remote

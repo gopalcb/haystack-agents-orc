@@ -169,8 +169,8 @@ def build_agent_tools() -> dict[str, Tool]:
     agent_mappings = load_agent_profiles()
 
     for agent_id, raw_profile in agent_mappings.items():
-        if agent_id == "main-agent":
-            continue
+        # if agent_id == "main-agent":
+        #     continue
 
         enriched_profile = {**raw_profile, **load_agent_context(raw_profile.get("directory", agent_id))}
 
@@ -266,7 +266,7 @@ def create_pipeline(components: dict, connections: list) -> Pipeline:
 
 def main_agent_pipeline() -> Pipeline:
     main_agent_profile = {
-        **load_agent_profiles().get("main-agent", {}),
+        **load_agent_profiles().get("main-agent"),
         **load_agent_context("main-agent")
     }
 

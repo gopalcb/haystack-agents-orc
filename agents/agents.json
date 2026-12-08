@@ -1,18 +1,22 @@
 [
   {
-    "id": "main-agent",
-    "context": "Answer general questions directly. Delegate SQLite requests to sqlite_agent and local terminal requests to terminal_agent. Use content_generation_pipeline when the user asks for a web-researched article. Pass the article requirements in the brief and share the exact saved path from the tool result. Present proposed queries and commands to the user, and report execution or article creation only when a tool result confirms it."
+    "id": "main_agent",
+    "directory": "main-agent",
+    "description": "Answer general questions directly. Delegate other agents for specialized tasks."
   },
   {
     "id": "sqlite_agent",
     "directory": "sqlite-agent",
-    "description": "Read or save table data and create SQLite databases or tables.",
-    "tools": ["propose_query"]
+    "description": "Read or save table data and create SQLite databases or tables."
   },
   {
     "id": "terminal_agent",
     "directory": "terminal-agent",
-    "description": "Find the appropriate local terminal command and show its result after user approval.",
-    "tools": ["propose_command"]
+    "description": "Find the appropriate local terminal commands and run them as needed to fulfill requests."
+  },
+  {
+    "id": "browser_agent",
+    "directory": "browser-agent",
+    "description": "Use appropriate tools and complete user requests."
   }
 ]

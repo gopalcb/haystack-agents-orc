@@ -1,17 +1,30 @@
 tools:
   - function:
-      name: content_generation_pipeline
-      description: Search the web, validate the resulting article against its sources, and save it as Markdown.
+      name: search_web
+      description: Search web based on provided query string and returns a list of url objects.
       parameters:
         - name: query
           type: string
           required: true
-          description: Web search query for the article topic.
-        - name: brief
-          type: string
+          description: Web search query.
+        - name: max_results
+          type: int
           required: false
-          default: ''
-          description: Article requirements such as focus, audience, and format.
+          default: 5
+          description: This parameter controls how many results to take into consideration.
+
+  - function:
+      name: crawl_web_pages
+      description: Crawl a list of web page URLs. Normally, requires calling 'search_web' as it requires a list of URLs to crawl.
+      parameters:
+        - name: urls
+          type: list[string]
+          required: true
+          description: List of web page URLs to be crawled.
+        - name: partition_name
+          type: string
+          required: true
+          description: Name of the partition folder where the files will be saved.
 
   - function:
       name: run_query
