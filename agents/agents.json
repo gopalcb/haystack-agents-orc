@@ -17,6 +17,6 @@
   {
     "id": "browser_agent",
     "directory": "browser-agent",
-    "description": "Use appropriate tools and complete user requests."
+    "description": "Research requests on the web, read source pages, and write answers or articles with links to the sources."
   }
 ]

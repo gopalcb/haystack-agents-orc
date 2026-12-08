@@ -154,11 +154,12 @@ def read_data(bucket_name: str, partition_path: str = "") -> dict[str, Any]:
     return results
 
 
-def upload_log_file_silo_bucket(file_path: str | Path) -> None:
+def upload_log_file_silo_bucket(file_path: str | Path, key: str | None = None) -> None:
     logger.info("[frontier-log] ▪︎ Saving agent run logging to silo: %s", file_path)
     save_data(BUCKET_NAME, SILO_CONFIG["logs_prefix"], {
         "data_type": "file",
-        "value": file_path
+        "value": file_path,
+        "key": key or Path(file_path).name
     })
 
 

@@ -265,9 +265,10 @@ def create_pipeline(components: dict, connections: list) -> Pipeline:
 
 
 def main_agent_pipeline() -> Pipeline:
+    profile = load_agent_profiles()["main_agent"]
     main_agent_profile = {
-        **load_agent_profiles().get("main-agent"),
-        **load_agent_context("main-agent")
+        **profile,
+        **load_agent_context(profile["directory"])
     }
 
     agent = create_agent(

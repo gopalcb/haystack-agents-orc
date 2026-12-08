@@ -18,7 +18,7 @@ Each completed turn writes a JSON record under `.runtime/<session-id>/turns/`. T
 
 `app_logging/logger.py` supports standalone loggers with console and locked file handlers under `.runtime/<session-id>/logs/`. It attaches the interactive frontier handler from `app_logging/frontier_logging.py` to the CLI loggers.
 
-The silo can upload a selected completed log. `write_turn()` saves one record under the session’s `turns/` directory and uploads it. Both uploads use the `silo` section of `appconfig.yaml` and retain the local files.
+When the terminal exits or switches sessions, it closes the departing session’s log and uploads `run.log` and the saved turn JSON files. Logs use `<logs_prefix>/<session-id>/run.log` and turns use `<turns_prefix>/<filename>`. The uploader uses the `silo` section of `appconfig.yaml` and retains the local files.
 
 ## Code overview
 
@@ -27,11 +27,8 @@ The silo can upload a selected completed log. `write_turn()` saves one record un
 - `chat` launches the terminal UI with the project virtual environment.
 - `appconfig.yaml` stores the active API route, menus, model runners, and silo settings.
 - `config.py` manages project paths, configuration reads and writes, and local credential lookup.
-- `agents/agents.json` registers the main agent and its SQLite and terminal specialists.
-- `agents/browser-agent/browser.py` searches the web, returns search results with bounded page excerpts, and saves full source Markdown under the session's `web_crawled_data/` directory.
-- `agents/browser-agent/agent.py` runs fresh tool-free writing and validation pipelines without chat history and saves validated Markdown under the session's `articles/` directory.
-- `agents/browser-agent/documents/instructions.md` defines how the writer evaluates sources, cites evidence, and formats the article.
-- `agents/browser-agent/validation/documents/instructions.md` defines how the validator checks the article against its brief and sources.
+- `agents/agents.json` registers the main agent and its SQLite, terminal, and browser specialists. Each profile specifies its ID and directory separately.
+- `agents/browser-agent/documents/instructions.md` tells the browser specialist when to search the web and crawl pages.
 
 ### Terminal UI
 
@@ -58,4 +55,4 @@ Files in `chat-interface/terminal-ui/`.
 - `tools/tools.yaml` documents the registered tools and their parameters.
 - `tools/sqlite_tool.py` executes SQL against the local SQLite database.
 - `tools/cli_tool.py` runs shell commands through Delegator and captures their results.
-- `tools/content_generation_tool.py` routes web-researched article requests to the browser pipeline using the current chat session ID.
+- `tools/crawl_web_page.py` searches the web with DDGS and uses Crawl4AI to return page excerpts and save full Markdown under `web-crawled-data/<partition_name>/`.

@@ -1,6 +1,9 @@
 from io import BytesIO
+import importlib
 import json
+import logging
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import call, patch
@@ -8,6 +11,7 @@ from unittest.mock import call, patch
 from botocore.exceptions import ClientError
 
 from app_logging import logger as run_logger, silo_storage
+from config import ROOT_DIR, save_json
 
 
 class SiloStorageTest(unittest.TestCase):
@@ -116,3 +120,40 @@ class SiloStorageTest(unittest.TestCase):
         self.assertIn("Last line", contents)
         prefix = silo_storage.SILO_CONFIG["logs_prefix"]
         self.client.upload_file.assert_called_once_with(str(active), silo_storage.BUCKET_NAME, f"{prefix}/{active.name}")
+
+    def test_terminal_archives_log_and_turns_when_switching_and_exiting(self) -> None:
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        next_session = directory / "next-session"
+        next_session.mkdir()
+        uploaded = {}
+        self.client.upload_file.side_effect = lambda path, bucket, key: uploaded.update({key: Path(path).read_text()})
+        logs_prefix = silo_storage.SILO_CONFIG["logs_prefix"]
+        turns_prefix = silo_storage.SILO_CONFIG["turns_prefix"]
+
+        def run_interactive(runtime, console, log_path, app_holder, switch_log):
+            logger = logging.getLogger("[agent_runtime]")
+            logger.info("First session log")
+            save_json(log_path.parents[1] / "turns" / "first.json", {"session_id": runtime.session_id})
+            next_log = next_session / "logs" / "run.log"
+            switch_log(next_log)
+            self.assertIn("First session log", uploaded[f"{logs_prefix}/{runtime.session_id}/run.log"])
+            self.assertEqual(json.loads(uploaded[f"{turns_prefix}/first.json"])["session_id"], runtime.session_id)
+
+            logger.info("Second session log")
+            save_json(next_session / "turns" / "second.json", {"session_id": next_session.name})
+            switch_log(next_log)
+            self.assertEqual(len(uploaded), 2)
+            raise KeyboardInterrupt
+
+        with patch.object(sys, "path", [str(ROOT_DIR / "chat-interface" / "terminal-ui"), *sys.path]):
+            cli = importlib.import_module("simple_chat_cli")
+
+        with (patch.object(cli, "RUNTIME_DIR", directory), patch.object(cli, "run_interactive", run_interactive),
+              patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True),
+              patch.object(cli, "Console") as console):
+            console.return_value.is_dumb_terminal = False
+            cli.main()
+
+        self.assertIn("Second session log", uploaded[f"{logs_prefix}/{next_session.name}/run.log"])
+        self.assertEqual(json.loads(uploaded[f"{turns_prefix}/second.json"])["session_id"], next_session.name)
+        self.assertEqual(self.client.upload_file.call_count, 4)

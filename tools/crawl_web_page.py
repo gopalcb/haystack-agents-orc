@@ -17,6 +17,7 @@ CRAWLED_DATA_DIR = ROOT_DIR / "web-crawled-data"
 
 
 def search_web(query: str, max_results: int = MAX_WEB_SEARCH_RESULTS) -> list[dict[str, str]]:
+    """Search the web and return titles, URLs, and snippets for relevant results."""
     logger.info("[frontier-log] ▪︎ BROWSER_AGENT: Searching web for related page links")
     logger.info(f"[frontier-log] ▪︎ BROWSER_AGENT: Search query: {query}")
 
@@ -86,10 +87,11 @@ async def crawl_web_page(url: str, partition_name: str) -> dict[str, str]:
 
         target.write_text(markdown_text, encoding="utf-8")
         logger.info(f"[frontier-log] ▪︎ BROWSER_AGENT: Crawled data saved into markdown file: {str(target)}")
-        return {"markdown_text": markdown_text, "stored_file_path": target}
+        return {"markdown_text": markdown_text[:MAX_PAGE_CONTEXT_CHARS], "stored_file_path": str(target)}
 
 
-def crawl_web_pages(urls: list[str], partition_name: str) -> dict[str, str]:
+def crawl_web_pages(urls: list[str], partition_name: str) -> dict[str, list[dict[str, str]] | list[str]]:
+    """Return excerpts from the provided page URLs and save their full Markdown in the named source folder."""
     logger.info(f"[frontier-log] ▪︎ BROWSER_AGENT: Tool 'crawl_web_pages' is called with the following urls: {urls}")
 
     crawling_results, crawling_errors = [], []
@@ -97,7 +99,7 @@ def crawl_web_pages(urls: list[str], partition_name: str) -> dict[str, str]:
     for url in urls:
         logger.info(f"[frontier-log] ▪︎ BROWSER_AGENT: Crawling page url: {url}")
         try:
-            crawling_output = crawl_web_page(url, partition_name)
+            crawling_output = asyncio.run(crawl_web_page(url, partition_name))
             crawling_results.append(crawling_output)
             logger.info(f"[frontier-log] ▪︎ BROWSER_AGENT: Crawling done for: {url}")
 

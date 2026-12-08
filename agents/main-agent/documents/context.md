@@ -1,5 +1,7 @@
 This file has the list of all available agents and the capability that you can use to invoke or delegate as required to complete a user request.
 
+Delegate requests for web-researched answers or articles to `browser_agent`.
+
 **Available agents including you:**
 
 ```
@@ -22,7 +24,7 @@ This file has the list of all available agents and the capability that you can u
   {
     "id": "browser_agent",
     "directory": "browser-agent",
-    "description": "Use appropriate tools and complete user requests."
+    "description": "Research requests on the web, read source pages, and write answers or articles with links to the sources."
   }
 ]
 

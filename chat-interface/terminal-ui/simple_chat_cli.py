@@ -24,6 +24,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app_logging.logger import CLI_LOGGER_NAMES, attach_cli_frontier_handler
+from app_logging.silo_storage import upload_log_file_silo_bucket, upload_turn_file_silo_bucket
 from components.chat_inputbox import CARET_REFRESH_INTERVAL, FRAME_BORDER_WIDTH, PROMPT_STYLE, ChatInputBox
 from components.output_display import OutputDisplay, format_context_usage, format_error
 from components.spinner_component import SpinnerComponent
@@ -206,7 +207,7 @@ def run_piped(runtime: RuntimeWrapper, console: Console, log_path: Path) -> None
 
 
 def main() -> None:
-    """Run one chat session and record runtime diagnostics locally."""
+    """Run chat and archive each session when it closes."""
     session_dir = RUNTIME_DIR / str(uuid4())
     session_dir.mkdir(mode=0o700, parents=True)
     log_path = session_dir / "logs" / "run.log"
@@ -217,12 +218,38 @@ def main() -> None:
 
     with ExitStack() as cleanup:
         session_logging = cleanup.enter_context(ExitStack())
+        active_log: Path | None = None
         for name in CLI_LOGGER_NAMES:
             target_logger = logging.getLogger(name)
             cleanup.callback(target_logger.setLevel, target_logger.level)
             target_logger.setLevel(logging.INFO)
 
+        def close_session() -> None:
+            nonlocal active_log
+            path, active_log = active_log, None
+            session_logging.close()
+            if path is None:
+                return
+
+            session = path.parents[1]
+            for file in (path, *sorted((session / "turns").glob("*.json"))):
+                if file.is_symlink() or not file.is_file():
+                    continue
+
+                try:
+                    if file == path:
+                        upload_log_file_silo_bucket(file, f"{session.name}/{file.name}")
+                    else:
+                        upload_turn_file_silo_bucket(file)
+
+                except Exception as error:
+                    console.print(Text(f"Could not upload {file} to the silo: {error}", style="red"))
+
         def switch_log(path: Path) -> None:
+            nonlocal active_log
+            if path == active_log:
+                return
+
             turns = path.parents[1] / "turns"
             for location in (path.parent, turns, path):
                 if location.is_symlink():
@@ -232,12 +259,14 @@ def main() -> None:
             turns.mkdir(mode=0o700, exist_ok=True)
             handler = logging.FileHandler(path, encoding="utf-8")
             handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
-            session_logging.close()
+            close_session()
             session_logging.callback(handler.close)
             for name in CLI_LOGGER_NAMES:
                 target_logger = logging.getLogger(name)
                 target_logger.addHandler(handler)
                 session_logging.callback(target_logger.removeHandler, handler)
+
+            active_log = path
 
         switch_log(log_path)
 
@@ -247,6 +276,7 @@ def main() -> None:
             for name in CLI_LOGGER_NAMES:
                 cleanup.callback(logging.getLogger(name).removeHandler, frontier_handler)
 
+        cleanup.callback(close_session)
         try:
             if interactive:
                 run_interactive(runtime, console, log_path, app_holder, switch_log)
