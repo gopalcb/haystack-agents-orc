@@ -12,12 +12,15 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from config import TURN_DIR, load_silo_config, save_json
+from config import RUNTIME_DIR, load_appconfig, resolve_config_key, save_json
 
 logger = logging.getLogger(f"[silo_storage]")
 
 
-SILO_CONFIG = load_silo_config()
+SILO_CONFIG = load_appconfig()["silo"]
+for field in ("aws_access_key_id", "aws_secret_access_key"):
+    SILO_CONFIG[field] = resolve_config_key(SILO_CONFIG.get(field))
+
 BUCKET_NAME = SILO_CONFIG["bucket"]
 
 
@@ -168,7 +171,13 @@ def upload_turn_file_silo_bucket(file_path: str | Path) -> None:
 
 def write_turn(record: dict) -> None:
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    path = TURN_DIR / f"{timestamp}_{record['id']}.json"
+    session_dir = (RUNTIME_DIR / (record.get("session_id") or uuid.uuid4().hex)).resolve()
+    turn_id = str(record["id"])
+    if (session_dir == RUNTIME_DIR.resolve() or not session_dir.is_relative_to(RUNTIME_DIR.resolve())
+            or Path(turn_id).name != turn_id):
+        raise ValueError("Invalid session or turn ID")
+
+    path = session_dir / "turns" / f"{timestamp}_{turn_id}.json"
 
     logger.info(f"[frontier-log] Saving agent turn output to silo: {path}")
     save_json(path, record)

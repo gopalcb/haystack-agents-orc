@@ -16,3 +16,4 @@ wheels/
 
 /data/
 /config.json
+/.keys_for_local_use

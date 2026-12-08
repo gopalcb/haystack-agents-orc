@@ -1,1 +1,0 @@
-Diagnose the supplied tool failure. In at most two sentences, give the likely cause and one practical next step. Use only the supplied tool name, error code, and failure category. If those are inconclusive, say what the caller should verify. Never claim an action ran or a change succeeded.

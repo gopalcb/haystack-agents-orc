@@ -1,20 +1,21 @@
+active_llm_api:
+  api_base_url: http://127.0.0.1:8080/v1
+  api_key: mlx
+  model: /Users/gb/models/Qwen3.5-4B-MLX-4bit
 cli_ui:
   menus:
     Create new session:
-      function: create_session
       submenus: null
       elements:
         text_input:
           placeholder: Add a readable session name or press enter to use random GUID
-
     Use existing session:
       function: list_sessions
       submenus: null
       elements:
         list_component:
           data_dir: .runtime
-
-    Configure or switch models:
+    Configure or switch local/LAN models:
       function: open_models
       submenus:
         'GB Macbook Air :: Phi-4-mini-instruct-4bit':
@@ -88,7 +89,17 @@ cli_ui:
           running: false
           api_model: Qwen3-4B-Q4_K_M
       title: Select model
-
+    Configure or switch OpenAI models:
+      title: Select OpenAI model
+      api_base_url: https://api.openai.com/v1
+      api_key: ${PAID_LLM_API_KEY}
+      submenus:
+        gpt-5.5:
+          model: gpt-5.5
+        gpt-5.4:
+          model: gpt-5.4
+        gpt-5.4-mini:
+          model: gpt-5.4-mini
 models_directory: ~/models
 remote_server:
   binary: /home/gb/llama.cpp/build/bin/llama-server
@@ -106,8 +117,10 @@ runners:
     port: 6669
     ssh_target: gb@192.168.68.50
     context_window: 4096
-
-active_llm_api:
-  api_base_url: ..
-  api_key: ..
-  model: ..
+silo:
+  endpoint_url: http://192.168.68.51:9000
+  bucket: local-agents-bucket
+  logs_prefix: run-logs
+  turns_prefix: agent-turns
+  aws_access_key_id: ${SILO_ACCESS_KEY_ID}
+  aws_secret_access_key: ${SILO_SECRET_ACCESS_KEY}

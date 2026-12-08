@@ -77,20 +77,21 @@ class SiloStorageTest(unittest.TestCase):
 
     def test_turn_upload_leaves_local_records_and_only_uploads_the_new_turn(self) -> None:
         directory = Path(self.enterContext(TemporaryDirectory()))
-        with patch.object(silo_storage, "TURN_DIR", directory):
+        turns = directory / "session" / "turns"
+        with patch.object(silo_storage, "RUNTIME_DIR", directory):
             self.client.upload_file.side_effect = OSError("S3 offline")
             with self.assertRaisesRegex(OSError, "S3 offline"):
-                silo_storage.write_turn({"id": "earlier", "user_message": "Keep this"})
+                silo_storage.write_turn({"id": "earlier", "session_id": "session", "user_message": "Keep this"})
 
-            earlier, = directory.glob("*.json")
+            earlier, = turns.glob("*.json")
             self.client.upload_file.reset_mock(side_effect=True)
-            silo_storage.write_turn({"id": "latest", "user_message": "And this"})
+            silo_storage.write_turn({"id": "latest", "session_id": "session", "user_message": "And this"})
 
-        latest, = directory.glob("*_latest.json")
+        latest, = turns.glob("*_latest.json")
         self.assertTrue(earlier.is_file())
         self.assertEqual(json.loads(latest.read_text())["id"], "latest")
         prefix = silo_storage.SILO_CONFIG["turns_prefix"]
-        self.client.upload_file.assert_called_once_with(str(latest), silo_storage.BUCKET_NAME, f"{prefix}/{latest.name}")
+        self.client.upload_file.assert_called_once_with(str(latest.resolve()), silo_storage.BUCKET_NAME, f"{prefix}/{latest.name}")
 
     def test_explicit_upload_sends_only_the_selected_log(self) -> None:
         directory = Path(self.enterContext(TemporaryDirectory()))

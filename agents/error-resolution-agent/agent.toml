@@ -1,5 +1,0 @@
-description = "Diagnose a tool failure and recommend a next step."
-context_files = ["instructions.md"]
-tools = []
-max_agent_steps = 1
-routable = false

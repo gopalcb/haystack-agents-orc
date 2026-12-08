@@ -27,43 +27,50 @@ from components.chat_inputbox import CARET_REFRESH_INTERVAL, FRAME_BORDER_WIDTH,
 from components.log_display import drain_frontier_logs
 from components.output_display import OutputDisplay, format_error
 from components.spinner_component import SpinnerComponent
-from config import RUNTIME_DIR, load_model_config
-from model_config import ModelPicker
-from program_builder import MODEL_SETUP_REQUIRED, bind_menus, show_menus
-from remote_model_runner import stop_model
+from config import RUNTIME_DIR, load_appconfig, resolve_config_key
+from program_builder import MODEL_SETUP_REQUIRED, bind_menus, ensure_model_key, show_menus
 from services.agent_runtime import RuntimeWrapper, invoke_runtime
 from services.logger import CLI_LOGGER_NAMES, attach_cli_frontier_handler
-from terminal_program_map import update_model_state
+from services.model_server_config import stop_server
+
+
+def get_active_route() -> dict[str, Any] | None:
+    route = load_appconfig().get("active_llm_api") or {}
+    if route.get("api_base_url") in {None, "", ".."} or route.get("model") in {None, "", ".."}:
+        return None
+
+    return route
 
 
 def run_interactive(
     runtime: RuntimeWrapper,
     console: Console,
     log_path: Path,
-    picker: ModelPicker,
     app_holder: dict[str, Application],
-    switch_log: Callable[[Path], None]
+    switch_log: Callable[[Path], None],
 ) -> None:
     """Keep the transcript and input anchored to the bottom of the terminal."""
-    pipeline_config = picker.config
-    runtime_dir = log_path.parent.parent.resolve()
+    pipeline_config = get_active_route()
+    runtime_dir = RUNTIME_DIR.resolve()
     spinner = SpinnerComponent()
     output = OutputDisplay(console, lambda: app.output.get_size().columns - 2 * FRAME_BORDER_WIDTH)
-    output.switch_session(runtime.session_id or log_path.parent.name)
+    output.switch_session(runtime.session_id or log_path.parents[1].name)
 
-    async def reply(message: str, model_config: dict[str, Any]) -> None:
+    async def reply(message: str, route: dict[str, Any]) -> None:
         nonlocal runtime, pipeline_config
         animation = app.create_background_task(spinner.animate(app.invalidate))
         try:
-            if runtime.runtime is not None and model_config != pipeline_config:
+            await ensure_model_key(route)
+            if runtime.runtime is not None and route != pipeline_config:
                 from services.haystack_factory import main_agent_pipeline
 
                 runtime.runtime.pipeline = await asyncio.to_thread(main_agent_pipeline)
 
-            pipeline_config = model_config
+            pipeline_config = route
             runtime = await asyncio.to_thread(invoke_runtime, message, runtime)
-            await asyncio.to_thread(update_model_state, model_config["name"], model_config["model"])
 
+        except (EOFError, KeyboardInterrupt):
+            entry = Text("OpenAI API key entry cancelled.", style="yellow")
         except Exception as error:
             entry = format_error(error, log_path)
 
@@ -90,14 +97,13 @@ def run_interactive(
     def switch_session(directory: Path) -> None:
         nonlocal log_path
         directory = directory.resolve()
-        session_id = directory.relative_to(runtime_dir).as_posix()
-        next_log = directory / "run.log"
-        if next_log.is_symlink():
-            raise ValueError(f"Session log cannot be a symbolic link: {next_log}")
+        if directory.parent != runtime_dir:
+            raise ValueError("Select a session folder directly inside the runtime directory.")
 
+        next_log = directory / "logs" / "run.log"
         switch_log(next_log)
         log_path = next_log
-        runtime.session_id = session_id
+        runtime.session_id = directory.name
         runtime.message = runtime.reply = None
         output.switch_session(runtime.session_id)
 
@@ -110,13 +116,13 @@ def run_interactive(
         if handle_menu_input(message) or not message.strip():
             return False
 
-        model_config = picker.config
-        if model_config is None:
+        route = get_active_route()
+        if route is None:
             output.show(Text(MODEL_SETUP_REQUIRED, style="yellow"))
         else:
             output.show_prompt(message)
             set_busy(True)
-            app.create_background_task(reply(message, model_config))
+            app.create_background_task(reply(message, route))
 
         return False
 
@@ -151,7 +157,7 @@ def run_interactive(
     )
     app_holder["app"] = app
     menu_visible, handle_menu_input = bind_menus(
-        keys, picker, lambda: log_path, update_command, switch_session, set_busy
+        keys, lambda: log_path, update_command, switch_session, set_busy
     )
 
     with patch_stdout():
@@ -160,8 +166,9 @@ def run_interactive(
     output.print_transcript()
 
 
-def run_piped(runtime: RuntimeWrapper, console: Console, log_path: Path, picker: ModelPicker) -> None:
+def run_piped(runtime: RuntimeWrapper, console: Console, log_path: Path) -> None:
     """Send each line from standard input through the same chat session."""
+    pipeline_config = None
     while True:
         message = input()
         command = message.strip()
@@ -176,19 +183,24 @@ def run_piped(runtime: RuntimeWrapper, console: Console, log_path: Path, picker:
         if not command:
             continue
 
-        model_config = picker.config
-        if model_config is None:
+        if (route := get_active_route()) is None:
             console.print(Text(MODEL_SETUP_REQUIRED, style="yellow"))
+            continue
+
+        if not resolve_config_key(route["api_key"]):
+            console.print(Text("Set PAID_LLM_API_KEY or enter it in an interactive chat.", style="yellow"))
             continue
 
         try:
             with console.status("[bold cyan]working...[/bold cyan]", spinner="dots"):
-                runtime = invoke_runtime(message, runtime)
-                update_model_state(model_config["name"], model_config["model"])
+                if runtime.runtime is not None and route != pipeline_config:
+                    from services.haystack_factory import main_agent_pipeline
+                    runtime.runtime.pipeline = main_agent_pipeline()
 
+                pipeline_config = route
+                runtime = invoke_runtime(message, runtime)
         except Exception as error:
             console.print(format_error(error, log_path))
-
         else:
             console.print(Markdown(runtime.reply or ""))
 
@@ -197,16 +209,9 @@ def main() -> None:
     """Run one chat session and record runtime diagnostics locally."""
     session_dir = RUNTIME_DIR / str(uuid4())
     session_dir.mkdir(mode=0o700, parents=True)
-    log_path = session_dir / "run.log"
+    log_path = session_dir / "logs" / "run.log"
     runtime = RuntimeWrapper(session_id=session_dir.name)
     console = Console()
-    picker = ModelPicker()
-    try:
-        picker.apply_config(load_model_config())
-
-    except FileNotFoundError:
-        pass
-
     interactive = sys.stdin.isatty() and sys.stdout.isatty() and not console.is_dumb_terminal
     app_holder: dict[str, Application] = {}
 
@@ -218,6 +223,13 @@ def main() -> None:
             target_logger.setLevel(logging.INFO)
 
         def switch_log(path: Path) -> None:
+            turns = path.parents[1] / "turns"
+            for location in (path.parent, turns, path):
+                if location.is_symlink():
+                    raise ValueError(f"Session paths cannot be symbolic links: {location}")
+
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            turns.mkdir(mode=0o700, exist_ok=True)
             handler = logging.FileHandler(path, encoding="utf-8")
             handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
             session_logging.close()
@@ -235,12 +247,12 @@ def main() -> None:
             for name in CLI_LOGGER_NAMES:
                 cleanup.callback(logging.getLogger(name).removeHandler, frontier_handler)
 
-        cleanup.callback(stop_model)
+        cleanup.callback(stop_server)
         try:
             if interactive:
-                run_interactive(runtime, console, log_path, picker, app_holder, switch_log)
+                run_interactive(runtime, console, log_path, app_holder, switch_log)
             else:
-                run_piped(runtime, console, log_path, picker)
+                run_piped(runtime, console, log_path)
 
         except (EOFError, KeyboardInterrupt):
             return

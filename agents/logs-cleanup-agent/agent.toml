@@ -1,4 +1,0 @@
-description = "Clean up local agent logs."
-context_files = ["logs-cleanup-instructions.md"]
-tools = ["run_cli", "reset_conversation"]
-routable = false

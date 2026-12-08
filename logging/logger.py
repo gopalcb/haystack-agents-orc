@@ -8,14 +8,14 @@ from haystack import tracing
 from haystack.tracing.logging_tracer import LoggingTracer
 from prompt_toolkit.application import Application
 
-from config import LOGS_DIR
+from config import RUNTIME_DIR
 from .frontier_logging import CliFrontierHandler
 
 LOG_LEVEL = logging.INFO
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 NOISY_LOGGERS = ("httpx", "httpcore", "openai", "urllib3")
-CLI_LOGGER_NAMES = ("[agent_runtime]", "[agent_factory]", "haystack")
+CLI_LOGGER_NAMES = ("[agent_runtime]", "[agent_factory]", "haystack", "services.model_server_config")
 
 
 def silence_noisy_loggers(level: int = logging.WARNING) -> None:
@@ -51,7 +51,7 @@ def attach_haystack_logging(
 def setup_logger(
     name: str = "my_service",
     level: int = LOG_LEVEL,
-    log_path: Path = LOGS_DIR,
+    log_path: Path | None = None
 ) -> tuple[logging.Logger, Path]:
     logger = logging.getLogger(name)
     logger.setLevel(level)
@@ -69,6 +69,9 @@ def setup_logger(
     logger.addHandler(console_handler)
 
     run_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    if log_path is None:
+        log_path = RUNTIME_DIR / str(uuid.uuid4()) / "logs"
+
     run_file = log_path / f"{name}_{run_id}.log"
     log_path.mkdir(parents=True, exist_ok=True)
     file_handler = logging.FileHandler(filename=run_file, encoding="utf-8")

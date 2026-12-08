@@ -6,9 +6,9 @@ For a new checkout, use Python 3.13 or newer to create the environment with `pyt
 
 Both terminal modes send prompts through `services/agent_runtime.py:invoke_runtime`. The service builds the Haystack pipeline on the first prompt and keeps conversation history for the terminal session.
 
-The CLI reads the saved runner from root `model-config.json`. Open `/menus` and choose **Configure or switch models** to start or switch a runner. The picker verifies the model with a short completion before saving it. Ordinary prompts use the active runner.
+Root `appconfig.yaml` stores the active API route, terminal menus, model runners, and silo settings. Open `/menus` and choose **Configure or switch local/LAN models** to start or switch a runner. The CLI verifies the selected model with a short completion before saving the route.
 
-The terminal program map in `chat-interface/terminal-ui/terminal_program_map.yaml` defines menus, models, and runners. The CLI updates the YAML after verified model selections and runs. Root `silo.json` supplies the archive bucket, endpoint, prefixes, and credential fields.
+Choose **Configure or switch OpenAI models** to select a hosted model. Set `PAID_LLM_API_KEY` in the ignored `.keys_for_local_use` file or the environment. Interactive chat prompts for a missing key and remembers it for the current process.
 
 | Runner | How it works |
 | --- | --- |
@@ -21,7 +21,7 @@ Use `/menus` to create a session, switch to an existing session, or configure a 
 
 The interactive view places the input below the transcript and shows progress while the model responds. Use PgUp and PgDn to scroll the transcript.
 
-Each session uses `.runtime/<session-id>/run.log` for runtime records, Haystack logs, and managed MLX output. The CLI keeps conversation history and transcripts in memory until it exits.
+Each session uses `.runtime/<session-id>/logs/run.log` for runtime records, Haystack logs, and managed MLX output. Completed turns are saved as JSON under `.runtime/<session-id>/turns/`. The CLI keeps active conversation history and transcripts in memory.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the pipeline, tools, and database layout.
 

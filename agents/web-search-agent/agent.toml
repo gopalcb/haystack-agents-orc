@@ -1,5 +1,0 @@
-description = "Rank web search results for a technical article."
-context_files = ["instructions.md"]
-tools = []
-max_agent_steps = 1
-routable = false
