@@ -25,6 +25,10 @@ def format_error(error: Exception, log_path: Path) -> Text:
     return Text(f"{type(error).__name__}: {error}\nSee {log_path} for details.", style="red")
 
 
+def format_context_usage(usage: str) -> Text:
+    return Text(usage, style="magenta")
+
+
 class OutputDisplay:
     def __init__(self, console: Console, get_width: Callable[[], int]) -> None:
         self._console = console
@@ -91,8 +95,12 @@ class OutputDisplay:
     def show_prompt(self, message: str) -> None:
         self.show(Text.assemble(("› ", "bold cyan"), message, "\n"))
 
-    def finish_turn(self, entry: RenderableType) -> None:
-        self._entries.extend((entry, Rule()))
+    def finish_turn(self, entry: RenderableType, context_usage: str | None = None) -> None:
+        self.append(entry)
+        if context_usage is not None:
+            self.append(format_context_usage(context_usage))
+
+        self.append(Rule())
 
     def switch_session(self, session_id: str) -> None:
         if self._session_id == session_id:

@@ -6,6 +6,7 @@ import logging
 from haystack import Pipeline
 from haystack.dataclasses import ChatMessage
 from config import RUNTIME_DIR, save_json
+from .model_server_config import get_context_window
 
 logger = logging.getLogger("[agent_runtime]")
 
@@ -23,6 +24,7 @@ class RuntimeWrapper:
     runtime: SessionRuntime | None = None
     message: str | None = None
     reply: str | None = None
+    context_usage: str | None = None
 
 
 class SessionRuntime:
@@ -80,7 +82,7 @@ def invoke_runtime(message: str, runtime_wrapper: RuntimeWrapper) -> RuntimeWrap
 
         if runtime_wrapper.runtime is None:
             logger.info("[frontier-log] ▪︎ Loading main-agent workflow")
-            from .haystack_factory import main_agent_pipeline
+            from .agent_factory import main_agent_pipeline
             runtime_wrapper.runtime = SessionRuntime(main_agent_pipeline())
 
         session_id = runtime_wrapper.session_id or uuid.uuid4().hex
@@ -91,7 +93,20 @@ def invoke_runtime(message: str, runtime_wrapper: RuntimeWrapper) -> RuntimeWrap
         runtime_wrapper.session_id = session_id
         runtime_wrapper.message = message
         runtime_wrapper.reply = reply
-        logger.info("[frontier-log] ▪︎ Workflow execution complete")
+        logger.info("[frontier-log] ✔︎ Workflow execution complete")
+
+        history = runtime_wrapper.runtime.get_history(session_id)
+        usage = (history[-1].meta.get("usage") or {}) if history else {}
+        used = usage.get("total_tokens")
+        limit = get_context_window()
+        used = used if type(used) is int and used >= 0 else None
+        limit = limit if type(limit) is int and limit > 0 else None
+        summary = f"{used if used is not None else 'unknown'} / {limit or 'unknown'}"
+        if used is not None and limit is not None:
+            summary += f" ({used / limit:.1%} used)"
+
+        runtime_wrapper.context_usage = summary
+        logger.info("[frontier-log] 🤖 Context window: %s", summary)
 
         return runtime_wrapper
 

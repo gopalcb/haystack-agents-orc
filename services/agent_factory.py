@@ -216,7 +216,6 @@ def create_chat_generator(profile: AgentProfile, generation_kwargs: dict = {}) -
 
     logger.info(f"[frontier-log] ▪︎ API base url: {api_base_url}")
     logger.info(f"[frontier-log] ▪︎ LLM Model: {model}")
-    logger.info(f"[frontier-log] ▪︎ Model context window: 12000")
 
     generation_kwargs = {
         "tool_choice": "auto",

@@ -25,7 +25,7 @@ if __name__ == "__main__":
 
 from app_logging.logger import CLI_LOGGER_NAMES, attach_cli_frontier_handler
 from components.chat_inputbox import CARET_REFRESH_INTERVAL, FRAME_BORDER_WIDTH, PROMPT_STYLE, ChatInputBox
-from components.output_display import OutputDisplay, format_error
+from components.output_display import OutputDisplay, format_context_usage, format_error
 from components.spinner_component import SpinnerComponent
 from config import RUNTIME_DIR, load_appconfig, resolve_config_key
 from program_builder import MODEL_SETUP_REQUIRED, bind_menus, ensure_model_key, show_menus
@@ -57,10 +57,11 @@ def run_interactive(
     async def reply(message: str, route: dict[str, Any]) -> None:
         nonlocal runtime, pipeline_config
         animation = app.create_background_task(spinner.animate(app.invalidate))
+        context_usage = None
         try:
             await ensure_model_key(route)
             if runtime.runtime is not None and route != pipeline_config:
-                from services.haystack_factory import main_agent_pipeline
+                from services.agent_factory import main_agent_pipeline
 
                 runtime.runtime.pipeline = await asyncio.to_thread(main_agent_pipeline)
 
@@ -74,6 +75,7 @@ def run_interactive(
 
         else:
             entry = Markdown(runtime.reply or "")
+            context_usage = runtime.context_usage
 
         finally:
             animation.cancel()
@@ -82,7 +84,7 @@ def run_interactive(
 
         # The worker can finish before the next redraw.
         output.drain_frontier_logs()
-        output.finish_turn(entry)
+        output.finish_turn(entry, context_usage)
 
     def set_busy(value: bool) -> None:
         spinner.active = value
@@ -190,7 +192,7 @@ def run_piped(runtime: RuntimeWrapper, console: Console, log_path: Path) -> None
         try:
             with console.status("[bold cyan]working...[/bold cyan]", spinner="dots"):
                 if runtime.runtime is not None and route != pipeline_config:
-                    from services.haystack_factory import main_agent_pipeline
+                    from services.agent_factory import main_agent_pipeline
                     runtime.runtime.pipeline = main_agent_pipeline()
 
                 pipeline_config = route
@@ -199,6 +201,8 @@ def run_piped(runtime: RuntimeWrapper, console: Console, log_path: Path) -> None
             console.print(format_error(error, log_path))
         else:
             console.print(Markdown(runtime.reply or ""))
+            if runtime.context_usage is not None:
+                console.print(format_context_usage(runtime.context_usage))
 
 
 def main() -> None:

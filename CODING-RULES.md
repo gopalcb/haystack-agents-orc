@@ -1,7 +1,7 @@
 # Coding rules
 
 - Keep a brief file-level code overview in `ARCHITECTURE.md`. Summarize what each file does in one line.
-- Keep agent entry points declarative. Read `agents/agents.json` when `services/haystack_factory.py` builds the pipeline or loads its routing tools. Keep conversation history in `services/agent_runtime.py`.
+- Keep agent entry points declarative. Read `agents/agents.json` when `services/agent_factory.py` builds the pipeline or loads its routing tools. Keep conversation history in `services/agent_runtime.py`.
 - Use an agent profile's explicit `api_base_url` and model ID together. When the profile omits the URL, use the saved model route and use its model ID if the profile also omits the model.
 - Keep error agents private and tool-free. Pass only the tool name, error code, and a fixed category. Attempt diagnosis once per specialist run.
 - Put shared tool implementations in `tools/`. Register shared Haystack tools in `tools/tool_mappings.py`. Document only the registered Python tools from `tools/` in `tools/tools.yaml` and match their signatures. List named entries directly under `parameters` and set `required` on each entry. Keep `run_query` in `tools/sqlite_tool.py` and terminal UI code in `chat-interface/terminal-ui/`. The root `chat` launcher uses the project's virtual environment directly.

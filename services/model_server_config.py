@@ -1,5 +1,6 @@
 import http.client
 import json
+from pathlib import Path
 import shlex
 import subprocess
 import sys
@@ -41,6 +42,46 @@ _START_LAN_SERVER = """
     echo "llama.cpp did not respond at $url. See $log." >&2
     exit 1
 """
+
+
+def get_context_window() -> int | None:
+    config = load_appconfig()
+    route = config.get("active_llm_api") or {}
+    if "context_window" in route:
+        return route["context_window"]
+
+    endpoint = (route.get("api_base_url") or "").rstrip("/")
+    model = route.get("model")
+    if not endpoint or not model:
+        return None
+
+    runners = config.get("runners", {})
+    remote = runners.get("remote", {})
+    if endpoint == (remote.get("api_base_url") or "").rstrip("/"):
+        return remote.get("context_window")
+
+    local = runners.get("local", {})
+    if endpoint == (local.get("api_base_url") or "").rstrip("/"):
+        model_dir = Path(config.get("models_directory", ROOT_DIR)).expanduser() / Path(model).expanduser()
+        try:
+            model_config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
+
+        except (OSError, ValueError):
+            return None
+
+        if isinstance(model_config, dict):
+            return (model_config.get("text_config") or {}).get(
+                "max_position_embeddings", model_config.get("max_position_embeddings")
+            )
+
+        return None
+
+    menus = config.get("cli_ui", {}).get("menus", {})
+    openai = menus.get("Configure or switch OpenAI models", {})
+    if endpoint == (openai.get("api_base_url") or "").rstrip("/"):
+        return openai.get("submenus", {}).get(model, {}).get("context_window")
+
+    return None
 
 
 def stop_server(model_details: dict) -> None:

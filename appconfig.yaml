@@ -96,10 +96,13 @@ cli_ui:
       submenus:
         gpt-5.5:
           model: gpt-5.5
+          context_window: 1050000
         gpt-5.4:
           model: gpt-5.4
+          context_window: 1050000
         gpt-5.4-mini:
           model: gpt-5.4-mini
+          context_window: 400000
 models_directory: ~/models
 remote_server:
   binary: /home/gb/llama.cpp/build/bin/llama-server
