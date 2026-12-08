@@ -5,9 +5,10 @@ import shlex
 import subprocess
 import sys
 from time import sleep
+from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
-from config import ROOT_DIR, load_appconfig
+from config import ROOT_DIR, RUNTIME_DIR, load_appconfig
 
 
 _SSH_OPTIONS = (
@@ -15,6 +16,7 @@ _SSH_OPTIONS = (
     "-o", "IgnoreUnknown=UseKeychain", "-o", "UseKeychain=yes",
 )
 _http = build_opener(ProxyHandler({}))
+MLX_LOG_PATH = RUNTIME_DIR / "mlx-server.log"
 
 _START_LAN_SERVER = """
     set -eu
@@ -86,7 +88,7 @@ def get_context_window() -> int | None:
 
 def stop_server(model_details: dict) -> None:
     port = int(model_details["port"])
-    pids = subprocess.check_output(["lsof", "-tiTCP", f":{port}", "-sTCP:LISTEN"], text=True).split()
+    pids = subprocess.check_output(["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], text=True).split()
     for pid in pids:
         cmd = subprocess.check_output(["ps", "-p", pid, "-o", "args="], text=True)
         if "mlx_lm.server" in cmd or "llama-server" in cmd:
@@ -97,6 +99,10 @@ def verify_model_server(model_details: dict) -> bool:
     host = model_details["host"]
     addr = f"[{host}]" if ":" in host else host
     base_url = (model_details.get("api_base_url") or f"http://{addr}:{model_details['port']}/v1").rstrip("/")
+    if model_details.get("runner") == "local":
+        with _http.open(Request(f"{base_url.removesuffix('/v1')}/health"), timeout=4) as resp:
+            return json.load(resp).get("status") == "ok"
+
     with _http.open(Request(f"{base_url}/models"), timeout=4) as resp:
         return isinstance(json.load(resp).get("data"), list)
 
@@ -115,7 +121,12 @@ def run_local_model_server(model_details: dict) -> None:
         str(int(model_details["port"])),
     ]
 
-    subprocess.Popen(cmd, cwd=str(ROOT_DIR), stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    MLX_LOG_PATH.parent.mkdir(mode=0o700, exist_ok=True)
+    with MLX_LOG_PATH.open("a", encoding="utf-8") as log:
+        subprocess.Popen(
+            cmd, cwd=str(ROOT_DIR), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
 
 
 def run_lan_model_server(model_details: dict) -> None:
@@ -143,15 +154,37 @@ def run_lan_model_server(model_details: dict) -> None:
 
 
 def run_model_server(model_details: dict) -> None:
+    local = model_details["runner"] == "local"
     try:
         running = verify_model_server(model_details)
+
+    except HTTPError as error:
+        error.close()
+        if local:
+            if error.code != 503:
+                raise
+
+            stop_server(model_details)
+            sleep(1)
+
+        running = False
+
     except (OSError, ValueError, http.client.HTTPException):
         running = False
 
     if not running:
-        if model_details["runner"] == "local":
+        if local:
             run_local_model_server(model_details)
             sleep(5)
+            failure_message = f"MLX did not become healthy. See {MLX_LOG_PATH}."
+            try:
+                running = verify_model_server(model_details)
+
+            except (OSError, ValueError, http.client.HTTPException) as error:
+                raise RuntimeError(failure_message) from error
+
+            if not running:
+                raise RuntimeError(failure_message)
 
         elif model_details["runner"] == "remote":
             run_lan_model_server(model_details)

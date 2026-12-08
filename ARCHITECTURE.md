@@ -5,7 +5,7 @@ Local Agents is a terminal application built with Haystack. The terminal manages
 ## Request flow
 
 1. `./chat` starts `chat-interface/terminal-ui/simple_chat_cli.py` using the project virtual environment. The CLI uses components for input, transcript, spinner, and log display. Its sole command, `/menus`, renders `cli_ui.menus` through `chat-interface/terminal-ui/program_builder.py`. Python callbacks handle interactive selections.
-2. The two model submenus load their entries from `appconfig.yaml`. Local and LAN selections call `services/model_server_config.py` to reuse a reachable server or launch one and wait five seconds before saving the route. OpenAI selections resolve `PAID_LLM_API_KEY` from the environment or the ignored `.keys_for_local_use` file. Interactive chat prompts for a missing key and keeps entered keys in memory for the current process. The CLI saves the key reference and model in `active_llm_api`.
+2. The two model submenus load their entries from `appconfig.yaml`. Local selection checks MLX’s generation health, restarts an unhealthy runner, and verifies its health before saving the route. The LAN selection probes llama.cpp’s models endpoint. OpenAI selections resolve `PAID_LLM_API_KEY` from the environment or the ignored `.keys_for_local_use` file. Interactive chat prompts for a missing key and keeps entered keys in memory for the current process. The CLI saves the key reference and model in `active_llm_api`.
 3. The CLI starts with a UUID session directory under `.runtime/`. The menu can create another session or select an existing folder under `.runtime/` and open its `logs/run.log`. `invoke_runtime` builds a Haystack pipeline from `agents/agents.json`. The CLI reuses the pipeline across turns and rebuilds it after a model change. Conversation history and transcripts are kept by session ID for the life of the CLI process.
 4. The terminal writes runtime and Haystack records to the session's `logs/run.log`. The interactive transcript shows marked frontier records in cyan for progress and red for errors, with a blank line between records. Exception tracebacks are written to the session log.
 5. After a reply, the terminal shows context usage in magenta and records it in the session log. The count comes from the main agent's final model response, which includes the prompt and generated tokens for that request. The limit comes from the active route, the local model's configuration, the LAN runner, or the hosted model entry.
@@ -44,7 +44,7 @@ Files in `chat-interface/terminal-ui/`.
 
 - `services/agent_runtime.py` runs chat turns, keeps conversation history, and saves completed turns.
 - `services/agent_factory.py` builds the Haystack pipeline, configures model clients, and wires specialist routing.
-- `services/model_server_config.py` manages local MLX and LAN llama.cpp servers and resolves context limits for the active route.
+- `services/model_server_config.py` manages local MLX and LAN llama.cpp servers, records MLX diagnostics in `.runtime/mlx-server.log`, and resolves context limits for the active route.
 - `app_logging/logger.py` configures session log handlers and Haystack logging.
 - `app_logging/frontier_logging.py` queues marked messages and their log levels for the terminal.
 - `app_logging/silo_storage.py` reads and writes archive objects and uploads selected session logs and turns.
