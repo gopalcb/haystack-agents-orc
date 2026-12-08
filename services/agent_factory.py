@@ -28,6 +28,7 @@ TIMEOUT = 60.0
 
 DEFAULT_MAX_STEPS = 15
 DEFAULT_TCL = 1
+SESSION_STATE_SCHEMA = {"session_id": {"type": str}}
 
 @dataclass
 class AgentProfile:
@@ -89,7 +90,7 @@ class RegisteredAgent:
         return msg
 
     @component.output_types(last_message=ChatMessage, exit_reason=str)
-    def run(self, messages: list[ChatMessage]) -> dict[str, Any]:
+    def run(self, messages: list[ChatMessage], state: State | None = None) -> dict[str, Any]:
         task = self._task(messages)
         if self.profile.get("workflow"):
             workflow = import_module(f"agents.{self.agent_id}.agent")
@@ -98,19 +99,25 @@ class RegisteredAgent:
             return workflow.run_workflow(task, self.profile)
 
         logger.info(f"[frontier-log] ▪︎ {self.agent_id.upper()} - Run task: {task}")
-        return create_agent(self.profile, list(AGENT_TOOLS.values())).run(messages=messages)
+        agent = create_agent(self.profile, list(AGENT_TOOLS.values()), SESSION_STATE_SCHEMA)
+        session_id = state.get("session_id") if state is not None else None
+
+        return agent.run(messages=messages, session_id=session_id)
 
     @component.output_types(last_message=ChatMessage, exit_reason=str)
-    async def run_async(self, messages: list[ChatMessage]) -> dict[str, Any]:
+    async def run_async(self, messages: list[ChatMessage], state: State | None = None) -> dict[str, Any]:
         logger.info(f"[frontier-log] ▪︎ {self.agent_id.upper()} - Run async task: {messages}")
 
         if self.profile.get("workflow"):
             logger.info(f"[frontier-log] ▪︎ {self.agent_id.upper()} - Assign to thread")
-            return await to_thread(self.run, messages)
+            return await to_thread(self.run, messages, state)
 
         self._task(messages)
         logger.info(f"[frontier-log] ▪︎ {self.agent_id.upper()} - Creating runtime agent - Context: {messages}")
-        return await create_agent(self.profile, list(AGENT_TOOLS.values())).run_async(messages=messages)
+        agent = create_agent(self.profile, list(AGENT_TOOLS.values()), SESSION_STATE_SCHEMA)
+        session_id = state.get("session_id") if state is not None else None
+
+        return await agent.run_async(messages=messages, session_id=session_id)
 
 
 def load_agent_profiles() -> dict:
@@ -158,7 +165,7 @@ def build_context(profile: dict[str, Any]) -> str:
 
 
 def build_agent_tools() -> dict[str, Tool]:
-    tools = {name: tool for name, tool in AGENT_TOOLS.items()}
+    tools = AGENT_TOOLS.copy()
     agent_mappings = load_agent_profiles()
 
     for agent_id, raw_profile in agent_mappings.items():
@@ -207,11 +214,6 @@ def create_chat_generator(profile: AgentProfile, generation_kwargs: dict = {}) -
     logger.info(f"[frontier-log] ▪︎ API base url: {api_base_url}")
     logger.info(f"[frontier-log] ▪︎ LLM Model: {model}")
 
-    generation_kwargs = {
-        "tool_choice": "auto",
-        **generation_kwargs
-    }
-
     return OpenAIChatGenerator(
         model=model or DEFAULT_MODEL_KEY,
         api_base_url=api_base_url,
@@ -221,7 +223,7 @@ def create_chat_generator(profile: AgentProfile, generation_kwargs: dict = {}) -
     )
 
 
-def create_agent(profile: dict[str, Any], tools: list[Tool]) -> Agent:
+def create_agent(profile: dict[str, Any], tools: list[Tool], state_schema: dict | None = None) -> Agent:
     """Create an Agent from a registry profile."""
     context = build_context(profile)
     max_agent_steps = profile.get("max_agent_steps", DEFAULT_MAX_STEPS)
@@ -230,10 +232,10 @@ def create_agent(profile: dict[str, Any], tools: list[Tool]) -> Agent:
     logger.info("[frontier-log] ▪︎ Creating agent: %s", profile["id"].upper())
 
     return Agent(
-        chat_generator=create_chat_generator(profile),
+        chat_generator=create_chat_generator(profile, {"tool_choice": TOOL_CHOICE} if tools else {}),
         tools=tools,
         system_prompt=context,
-        state_schema=None,
+        state_schema=state_schema,
         exit_conditions=exit_conditions,
         max_agent_steps=max_agent_steps,
         tool_concurrency_limit=DEFAULT_TCL,
@@ -259,7 +261,11 @@ def main_agent_pipeline() -> Pipeline:
         **load_agent_context("main-agent")
     }
 
-    agent = create_agent(main_agent_profile, list(build_agent_tools().values()))
+    agent = create_agent(
+        main_agent_profile,
+        list(build_agent_tools().values()),
+        state_schema=SESSION_STATE_SCHEMA,
+    )
 
     logger.info("[frontier-log] ▪︎ Creating main-agent pipeline")
     pipe = Pipeline()

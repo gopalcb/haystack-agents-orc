@@ -1,5 +1,19 @@
 tools:
   - function:
+      name: content_generation_pipeline
+      description: Search the web, validate the resulting article against its sources, and save it as Markdown.
+      parameters:
+        - name: query
+          type: string
+          required: true
+          description: Web search query for the article topic.
+        - name: brief
+          type: string
+          required: false
+          default: ''
+          description: Article requirements such as focus, audience, and format.
+
+  - function:
       name: run_query
       description: Validate and execute one approved SQLite statement with optional bound parameters.
       parameters:

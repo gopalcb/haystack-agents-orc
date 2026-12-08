@@ -1,7 +1,7 @@
 [
   {
     "id": "main-agent",
-    "context": "Answer general questions directly. Delegate SQLite requests to sqlite_agent and local terminal requests to terminal_agent. Present proposed queries and commands to the user, and report execution only when a tool result confirms it."
+    "context": "Answer general questions directly. Delegate SQLite requests to sqlite_agent and local terminal requests to terminal_agent. Use content_generation_pipeline when the user asks for a web-researched article. Pass the article requirements in the brief and share the exact saved path from the tool result. Present proposed queries and commands to the user, and report execution or article creation only when a tool result confirms it."
   },
   {
     "id": "sqlite_agent",

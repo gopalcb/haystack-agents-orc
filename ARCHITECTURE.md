@@ -28,6 +28,10 @@ The silo can upload a selected completed log. `write_turn()` saves one record un
 - `appconfig.yaml` stores the active API route, menus, model runners, and silo settings.
 - `config.py` manages project paths, configuration reads and writes, and local credential lookup.
 - `agents/agents.json` registers the main agent and its SQLite and terminal specialists.
+- `agents/browser-agent/browser.py` searches the web, returns search results with bounded page excerpts, and saves full source Markdown under the session's `web_crawled_data/` directory.
+- `agents/browser-agent/agent.py` runs fresh tool-free writing and validation pipelines without chat history and saves validated Markdown under the session's `articles/` directory.
+- `agents/browser-agent/documents/instructions.md` defines how the writer evaluates sources, cites evidence, and formats the article.
+- `agents/browser-agent/validation/documents/instructions.md` defines how the validator checks the article against its brief and sources.
 
 ### Terminal UI
 
@@ -50,7 +54,8 @@ Files in `chat-interface/terminal-ui/`.
 
 ### Tools
 
-- `tools/tool_mappings.py` registers the tools available to Haystack agents.
+- `tools/tool_mappings.py` registers the Python tools shared by the main agent and its delegated agents.
 - `tools/tools.yaml` documents the registered tools and their parameters.
 - `tools/sqlite_tool.py` executes SQL against the local SQLite database.
 - `tools/cli_tool.py` runs shell commands through Delegator and captures their results.
+- `tools/content_generation_tool.py` routes web-researched article requests to the browser pipeline using the current chat session ID.

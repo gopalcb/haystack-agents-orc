@@ -1,104 +1,105 @@
-from playwright.sync_api import Browser, Page, sync_playwright
-import trafilatura
-from pathlib import Path
-import uuid
-import time
+from contextlib import contextmanager
 import logging
+from pathlib import Path
+from urllib.parse import urlsplit
+import uuid
+from collections.abc import Iterator
+
 from ddgs import DDGS
+from playwright.sync_api import Browser, Error, Page, sync_playwright
+import trafilatura
+
 from config import RUNTIME_DIR
 
 logger = logging.getLogger("[agent_runtime]")
 
 MAX_WEB_SEARCH_RESULTS = 5
+MAX_PAGE_CONTEXT_CHARS = 1200
 
 
-def search_web(query: str, max_results: int = MAX_WEB_SEARCH_RESULTS) -> list:
+def search_web(query: str, max_results: int = MAX_WEB_SEARCH_RESULTS) -> list[dict[str, str]]:
     with DDGS() as ddgs:
         results = list(ddgs.text(query, max_results=max_results))
 
-    return [{
-            "title": r.get("title", ""),
-            "url": r.get("href", ""),
-            "snippet": r.get("body", ""),
-        }
-        for r in results if r.get("href")
-    ]
+    sources = []
+    for result in results:
+        url = result.get("href") or ""
+        if urlsplit(url).scheme in {"http", "https"}:
+            sources.append({
+                "title": result.get("title") or "",
+                "url": url,
+                "snippet": result.get("body") or "",
+                "page_excerpt": "",
+            })
+
+    return sources
 
 
-def open_chrome(headless: bool = False) -> tuple[object, Browser]:
-    logger.info("[frontier-log] ▪︎ BROWSER_AGENT: Opening playwright-chrome browser")
-    playwright = sync_playwright().start()
-    browser = playwright.chromium.launch(channel="chrome", headless=headless)
-    return playwright, browser
+@contextmanager
+def open_chrome(headless: bool = False) -> Iterator[Browser]:
+    logger.info("[frontier-log] ▪︎ BROWSER_AGENT: Opening Playwright Chrome")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="chrome", headless=headless)
+        try:
+            yield browser
+
+        finally:
+            browser.close()
 
 
-def open_page_url(browser: Browser, url: str, wait_until: str = "load") -> tuple:
-    logger.info(f"[frontier-log] ▪︎ BROWSER_AGENT: Opening page url: {url}")
-    page = browser.new_page()
-    page.goto(url, wait_until=wait_until)
-    time.sleep(1)
-    logger.info("[frontier-log] ▪︎ BROWSER_AGENT: Page loading complete")
-    return page
+def open_page_url(page: Page, url: str, wait_until: str = "domcontentloaded") -> None:
+    response = page.goto(url, wait_until=wait_until, timeout=15000)
+    if response is not None and not response.ok:
+        raise Error(f"Page returned HTTP {response.status}")
 
 
 def write_markdown(content: str, output_path: str | Path) -> Path:
     path = Path(output_path).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
+
     return path
 
 
-def crawl_content_into_markdown(page: Page, title: str, session_id: str) -> Path:
-    logger.info("[frontier-log] ▪︎ BROWSER_AGENT: Crawling page content and converting to markdown content")
-    html = page.content()
+def crawl_content_into_markdown(page: Page, session_id: str) -> str:
     content = trafilatura.extract(
-        html,
+        page.content(),
         output_format="markdown",
         include_images=False,
         include_links=True,
         include_tables=True,
     ) or ""
-    
-    web_crawled_md_file = RUNTIME_DIR / session_id / "web_crawled_data" / f"{title}_{str(uuid.uuid4())}.md"
-    logger.info(f"[frontier-log] ▪︎ BROWSER_AGENT: Writing markdown content to: {str(web_crawled_md_file)}")
-    md_file_path = write_markdown(web_crawled_md_file, content)
-    return md_file_path, content
+
+    if content:
+        destination = RUNTIME_DIR / session_id / "web_crawled_data" / f"{uuid.uuid4().hex}.md"
+        write_markdown(content, destination)
+
+    return content
 
 
-def run_web_crawling_workflow(query: str, session_id: str) -> dict:
+def run_web_crawling_workflow(query: str, session_id: str) -> list[dict[str, str]]:
+    logger.info("[frontier-log] ▪︎ BROWSER_AGENT: Searching the web")
+    results = search_web(query)
+    if not results:
+        return results
+
+    logger.info("[frontier-log] ▪︎ BROWSER_AGENT: Reading %d search results", len(results))
     try:
-        logger.info(f"[frontier-log] ▪︎ BROWSER_AGENT: Searching web - search query: '{query}', session_id: {session_id}")
-        search_results = search_web(query)
-        logger.info(f"[frontier-log] ▪︎ BROWSER_AGENT: Search results: {search_results}")
+        with open_chrome(headless=True) as browser:
+            for result in results:
+                page = browser.new_page()
+                try:
+                    open_page_url(page, result["url"])
+                    content = crawl_content_into_markdown(page, session_id)
+                    result["page_excerpt"] = content[:MAX_PAGE_CONTEXT_CHARS]
 
-        playwright, browser = open_chrome()
+                except Error:
+                    logger.exception("Could not read a search result")
 
-        web_search_content = []
-        for result in search_results:
-            title, url, snippet = result
+                finally:
+                    page.close()
 
-            logger.info(f"[frontier-log] ▪︎ BROWSER_AGENT: Crawling web page: {url}, page_title: {title}")
-            page = open_page_url(url)
+    except Error:
+        logger.exception("Chrome could not finish crawling. Using the search results already collected")
 
-            try:
-                md_file_path, content = crawl_content_into_markdown(page, title, session_id)
-                web_search_content.append({
-                    "md_file_path": md_file_path,
-                    "markdown_content": content
-                })
-                logger.info(f"[frontier-log] ▪︎ BROWSER_AGENT: Markdown file saved successfully")
-
-            except Exception as e:
-                logger.info(f"[frontier-log] ✘ ERROR: Running workflow - session_id: {session_id}, error: {e}")
-                return None
-
-        browser.close()
-        playwright.stop()
-
-        return web_search_content
-
-    except Exception as e:
-        logger.info(f"[frontier-log] ✘ ERROR: Running workflow - session_id: {session_id}, error: {e}")
-        browser.close()
-        playwright.stop()
-        return None
+    return results

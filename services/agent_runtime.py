@@ -41,8 +41,8 @@ class SessionRuntime:
 
         logger.info(f"Running turn for session_id: {session_id}")
         result = self.pipeline.run({
-            "message": message,
-            "history": record.messages,
+            "message_builder": {"message": message, "history": record.messages},
+            "agent": {"session_id": session_id},
         })
 
         agent_out = result["agent"]
