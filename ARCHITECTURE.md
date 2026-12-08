@@ -5,9 +5,9 @@ Local Agents is a terminal application built with Haystack. The terminal manages
 ## Request flow
 
 1. `./chat` starts `chat-interface/terminal-ui/simple_chat_cli.py` using the project virtual environment. The CLI uses components for input, transcript, spinner, and log display. Its sole command, `/menus`, renders `cli_ui.menus` through `chat-interface/terminal-ui/program_builder.py`. Python callbacks handle interactive selections.
-2. The two model submenus load their entries from `appconfig.yaml`. Local and LAN selections call `services/model_server_config.py` to start the server with Delegator when needed and verify a completion before saving the route. OpenAI selections resolve `PAID_LLM_API_KEY` from the environment or the ignored `.keys_for_local_use` file. Interactive chat prompts for a missing key and keeps entered keys in memory for the current process. The CLI saves the key reference and model in `active_llm_api`.
+2. The two model submenus load their entries from `appconfig.yaml`. Local and LAN selections call `services/model_server_config.py` to reuse a reachable server or launch one and wait five seconds before saving the route. OpenAI selections resolve `PAID_LLM_API_KEY` from the environment or the ignored `.keys_for_local_use` file. Interactive chat prompts for a missing key and keeps entered keys in memory for the current process. The CLI saves the key reference and model in `active_llm_api`.
 3. The CLI starts with a UUID session directory under `.runtime/`. The menu can create another session or select an existing folder under `.runtime/` and open its `logs/run.log`. `invoke_runtime` builds a Haystack pipeline from `agents/agents.json`. The CLI reuses the pipeline across turns and rebuilds it after a model change. Conversation history and transcripts are kept by session ID for the life of the CLI process.
-4. The terminal writes runtime and Haystack records and managed model setup output to the session's `logs/run.log`. The interactive transcript appends messages marked `[frontier-log]` with an agent icon while the spinner shows turn progress.
+4. The terminal writes runtime and Haystack records to the session's `logs/run.log`. The interactive transcript appends messages marked `[frontier-log]` with an agent icon while the spinner shows turn progress.
 
 ## Storage
 
@@ -34,11 +34,9 @@ Files in `chat-interface/terminal-ui/`.
 
 - `simple_chat_cli.py` runs interactive and piped chat, manages sessions, and submits turns.
 - `program_builder.py` renders `/menus` and handles session and model selections.
-- `stream_logs.py` provides a scrollable pane for following a log file.
 - `components/chat_inputbox.py` renders the wrapping prompt and blinking cursor.
 - `components/spinner_component.py` shows progress during a turn.
-- `components/log_display.py` appends queued progress logs.
-- `components/output_display.py` renders prompts, replies, errors, and the session transcript.
+- `components/output_display.py` renders prompts, replies, errors, and queued progress logs in the session transcript.
 
 ### Runtime and logging
 

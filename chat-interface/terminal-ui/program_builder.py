@@ -17,7 +17,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from config import RUNTIME_DIR, load_appconfig, load_local_key, update_appconfig
-from services.model_server_config import run_model_server, stop_server
+from services.model_server_config import run_model_server
 
 
 MODEL_SETUP_REQUIRED = "Run /menus to configure a model runner first."
@@ -89,29 +89,8 @@ async def ensure_model_key(route: dict[str, Any]) -> None:
     os.environ[PAID_API_KEY_NAME] = key
 
 
-def activate_local_model(option: dict[str, Any], log_path: Path) -> dict[str, str]:
-    """Start and verify the selected local or LAN model, then return its API route."""
-    appconfig = load_appconfig()
-    runner = appconfig["runners"][option["runner"]]
-    api_model = option.get("api_model", option["model"])
-    local = runner["backend"] == "mlx"
-    if local:
-        api_model = str((Path(appconfig["models_directory"]).expanduser() / api_model).resolve())
-
-    api_base_url = f"http://{runner['host']}:{runner['port']}/v1"
-    details = {**runner, "model": option["model"], "api_base_url": api_base_url, "api_model": api_model}
-    with log_path.open("a", encoding="utf-8") as output:
-        run_model_server(details, output=output)
-
-    if not local:
-        stop_server()
-
-    return {"api_base_url": api_base_url, "api_key": "mlx", "model": api_model}
-
-
 def bind_menus(
     keys: KeyBindings,
-    get_log_path: Callable[[], Path],
     show: Callable[[RenderableType | None], None],
     switch_session: Callable[[Path], None],
     set_busy: Callable[[bool], None],
@@ -175,7 +154,15 @@ def bind_menus(
     async def activate_selection(selection_menu: str, label: str, option: dict[str, Any]) -> None:
         try:
             if selection_menu == LOCAL_MODELS:
-                route = await asyncio.to_thread(activate_local_model, option, get_log_path())
+                appconfig = load_appconfig()
+                runner = appconfig["runners"][option["runner"]]
+                model = option.get("api_model", option["model"])
+                if option["runner"] == "local":
+                    model = str((Path(appconfig["models_directory"]).expanduser() / model).resolve())
+
+                details = {**runner, **option, "api_model": model}
+                await asyncio.to_thread(run_model_server, details)
+                route = {"api_base_url": details["api_base_url"], "api_key": details["api_key"], "model": model}
             else:
                 menu = CLI_UI_DATA["menus"][OPENAI_MODELS]
                 route = {"api_base_url": menu["api_base_url"], "api_key": menu["api_key"], "model": option["model"]}
@@ -192,7 +179,7 @@ def bind_menus(
 
             update_appconfig({"active_llm_api": route, "cli_ui": cli_ui})
             CLI_UI_DATA["menus"][LOCAL_MODELS]["submenus"] = rows
-            heading = "Model selected" if selection_menu == OPENAI_MODELS else "Model ready"
+            heading = "Model selected" if selection_menu == OPENAI_MODELS else "Model running"
             summary = Text(f"{label}\n{route['api_base_url']}")
             show(Panel(summary, title=heading, title_align="left", border_style="cyan"))
 

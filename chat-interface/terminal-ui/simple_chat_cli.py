@@ -24,14 +24,12 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from components.chat_inputbox import CARET_REFRESH_INTERVAL, FRAME_BORDER_WIDTH, PROMPT_STYLE, ChatInputBox
-from components.log_display import drain_frontier_logs
 from components.output_display import OutputDisplay, format_error
 from components.spinner_component import SpinnerComponent
 from config import RUNTIME_DIR, load_appconfig, resolve_config_key
 from program_builder import MODEL_SETUP_REQUIRED, bind_menus, ensure_model_key, show_menus
 from services.agent_runtime import RuntimeWrapper, invoke_runtime
 from services.logger import CLI_LOGGER_NAMES, attach_cli_frontier_handler
-from services.model_server_config import stop_server
 
 
 def get_active_route() -> dict[str, Any] | None:
@@ -83,7 +81,7 @@ def run_interactive(
             set_busy(False)
 
         # The worker can finish before the next redraw.
-        drain_frontier_logs(output.append)
+        output.drain_frontier_logs()
         output.finish_turn(entry)
 
     def set_busy(value: bool) -> None:
@@ -150,15 +148,13 @@ def run_interactive(
     app = Application(
         layout=Layout(screen, focused_element=input_box.window),
         key_bindings=keys,
-        before_render=lambda _app: drain_frontier_logs(output.append),
+        before_render=lambda _app: output.drain_frontier_logs(),
         style=PROMPT_STYLE,
         refresh_interval=CARET_REFRESH_INTERVAL,
         full_screen=True,
     )
     app_holder["app"] = app
-    menu_visible, handle_menu_input = bind_menus(
-        keys, lambda: log_path, update_command, switch_session, set_busy
-    )
+    menu_visible, handle_menu_input = bind_menus(keys, update_command, switch_session, set_busy)
 
     with patch_stdout():
         app.run()
@@ -247,7 +243,6 @@ def main() -> None:
             for name in CLI_LOGGER_NAMES:
                 cleanup.callback(logging.getLogger(name).removeHandler, frontier_handler)
 
-        cleanup.callback(stop_server)
         try:
             if interactive:
                 run_interactive(runtime, console, log_path, app_holder, switch_log)

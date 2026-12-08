@@ -52,10 +52,9 @@ class AppConfigTest(unittest.TestCase):
 
         self.assertEqual(generator.call_args.kwargs["api_key"].resolve_value(), "mlx")
 
-    def test_lan_startup_uses_delegator_and_yaml_server(self) -> None:
+    def test_lan_startup_uses_yaml_server(self) -> None:
         runner = config.load_appconfig()["runners"]["remote"]
-        with patch.object(model_server_config.delegator, "run") as launch:
-            launch.return_value.return_code = 0
+        with patch.object(model_server_config.subprocess, "run") as launch:
             model_server_config.run_lan_model_server(runner)
 
         command = launch.call_args.args[0]

@@ -110,11 +110,15 @@ runners:
     backend: mlx
     host: 127.0.0.1
     port: 8080
+    api_base_url: http://127.0.0.1:8080/v1
+    api_key: mlx
   remote:
     name: asus-rog-16gb
     backend: llama.cpp
     host: 192.168.68.50
     port: 6669
+    api_base_url: http://192.168.68.50:6669/v1
+    api_key: mlx
     ssh_target: gb@192.168.68.50
     context_window: 4096
 silo:

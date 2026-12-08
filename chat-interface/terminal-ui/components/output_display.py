@@ -4,6 +4,7 @@ from collections.abc import Callable
 from functools import lru_cache
 from io import StringIO
 from pathlib import Path
+from queue import Empty
 
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.filters import Condition
@@ -15,6 +16,9 @@ from prompt_toolkit.layout import ConditionalContainer, FormattedTextControl, Wi
 from rich.console import Console, RenderableType
 from rich.rule import Rule
 from rich.text import Text
+
+from services.frontier_logging import frontier_queue
+
 
 def format_error(error: Exception, log_path: Path) -> Text:
     return Text(f"{type(error).__name__}: {error}\nSee {log_path} for details.", style="red")
@@ -66,6 +70,15 @@ class OutputDisplay:
 
     def append(self, entry: RenderableType) -> None:
         self._entries.append(entry)
+
+    def drain_frontier_logs(self) -> None:
+        while True:
+            try:
+                message = frontier_queue.get_nowait()
+            except Empty:
+                return
+
+            self.append(Text(f"{message}"))
 
     def show(self, entry: RenderableType) -> None:
         self.append(entry)

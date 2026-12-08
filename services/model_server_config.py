@@ -1,25 +1,14 @@
-import errno
 import http.client
 import json
-import logging
-from pathlib import Path
 import shlex
-import socket
 import subprocess
 import sys
-from threading import RLock
-from time import monotonic, sleep
-from typing import Any, TextIO
+from time import sleep
 from urllib.request import ProxyHandler, Request, build_opener
 
-import delegator
-from pexpect import TIMEOUT
-from yaml import YAMLError
-
-from config import ROOT_DIR, load_appconfig, update_appconfig
+from config import ROOT_DIR, load_appconfig
 
 
-logger = logging.getLogger(__name__)
 _SSH_OPTIONS = (
     "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
     "-o", "IgnoreUnknown=UseKeychain", "-o", "UseKeychain=yes",
@@ -67,11 +56,8 @@ def verify_model_server(model_details: dict) -> bool:
     host = model_details["host"]
     addr = f"[{host}]" if ":" in host else host
     base_url = (model_details.get("api_base_url") or f"http://{addr}:{model_details['port']}/v1").rstrip("/")
-    try:
-        with _http.open(Request(f"{base_url}/models"), timeout=4) as resp:
-            return isinstance(json.load(resp).get("data"), list)
-    except:
-        return False
+    with _http.open(Request(f"{base_url}/models"), timeout=4) as resp:
+        return isinstance(json.load(resp).get("data"), list)
 
 
 def run_local_model_server(model_details: dict) -> None:
@@ -116,9 +102,16 @@ def run_lan_model_server(model_details: dict) -> None:
 
 
 def run_model_server(model_details: dict) -> None:
-    if not verify_model_server(model_details):
+    try:
+        running = verify_model_server(model_details)
+    except (OSError, ValueError, http.client.HTTPException):
+        running = False
+
+    if not running:
         if model_details["runner"] == "local":
             run_local_model_server(model_details)
+            sleep(5)
 
         elif model_details["runner"] == "remote":
             run_lan_model_server(model_details)
+            sleep(5)
