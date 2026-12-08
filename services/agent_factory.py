@@ -18,7 +18,7 @@ from haystack.tools.agent_tool import agent_result_to_string
 from haystack.utils import Secret
 
 from tools.tool_mappings import AGENT_TOOLS
-from config import AGENTS_DIR, DEFAULT_MODEL_KEY, load_appconfig
+from config import AGENTS_DIR, DEFAULT_MODEL_KEY, load_appconfig, resolve_config_key
 
 
 logger = logging.getLogger(f"[agent_factory]")
@@ -205,20 +205,29 @@ def load_agent_tools() -> list[Tool]:
     return tools
 
 
-def create_chat_generator(profile: AgentProfile, generation_kwargs: dict = {}) -> OpenAIChatGenerator:
-    appconfig = load_appconfig()["active_llm_api"]
-    api_base_url = appconfig["api_base_url"]
-    model = DEFAULT_MODEL_KEY
-    api_key = "mlx"
+def create_chat_generator(profile: dict[str, Any], generation_kwargs: dict | None = None) -> OpenAIChatGenerator:
+    route = load_appconfig()["active_llm_api"]
+    profile_url = profile.get("api_base_url")
+    api_base_url = profile_url or route["api_base_url"]
+    route_model = route.get("model") if not profile_url else None
+    model = profile.get("model_key") or route_model or DEFAULT_MODEL_KEY
+
+    key_reference = profile.get("api_key")
+    if not key_reference and api_base_url.rstrip("/") == route["api_base_url"].rstrip("/"):
+        key_reference = route.get("api_key")
+
+    api_key = resolve_config_key(key_reference or "mlx")
+    if not api_key:
+        raise ValueError("The configured model API key could not be resolved")
 
     logger.info(f"[frontier-log] ▪︎ API base url: {api_base_url}")
     logger.info(f"[frontier-log] ▪︎ LLM Model: {model}")
 
     return OpenAIChatGenerator(
-        model=model or DEFAULT_MODEL_KEY,
+        model=model,
         api_base_url=api_base_url,
         api_key=Secret.from_token(api_key),
-        generation_kwargs=generation_kwargs,
+        generation_kwargs=generation_kwargs or {},
         timeout=profile.get("timeout", TIMEOUT)
     )
 

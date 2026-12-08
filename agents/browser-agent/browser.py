@@ -44,11 +44,12 @@ def open_chrome(headless: bool = False) -> Iterator[Browser]:
             yield browser
 
         finally:
-            browser.close()
+            pass
+            # browser.close()
 
 
 def open_page_url(page: Page, url: str, wait_until: str = "domcontentloaded") -> None:
-    response = page.goto(url, wait_until=wait_until, timeout=15000)
+    response = page.goto(url, wait_until=wait_until, timeout=5000)
     if response is not None and not response.ok:
         raise Error(f"Page returned HTTP {response.status}")
 
@@ -57,11 +58,13 @@ def write_markdown(content: str, output_path: str | Path) -> Path:
     path = Path(output_path).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
+    logger.info("[frontier-log] ▪︎ BROWSER_AGENT: Saved Markdown to %s", path)
 
     return path
 
 
 def crawl_content_into_markdown(page: Page, session_id: str) -> str:
+    logger.info("[frontier-log] ▪︎ BROWSER_AGENT: Extracting page content")
     content = trafilatura.extract(
         page.content(),
         output_format="markdown",
@@ -80,26 +83,25 @@ def crawl_content_into_markdown(page: Page, session_id: str) -> str:
 def run_web_crawling_workflow(query: str, session_id: str) -> list[dict[str, str]]:
     logger.info("[frontier-log] ▪︎ BROWSER_AGENT: Searching the web")
     results = search_web(query)
-    if not results:
-        return results
 
-    logger.info("[frontier-log] ▪︎ BROWSER_AGENT: Reading %d search results", len(results))
+    logger.info(f"[frontier-log] ▪︎ BROWSER_AGENT: search results: {results}")
     try:
         with open_chrome(headless=True) as browser:
             for result in results:
                 page = browser.new_page()
                 try:
+                    logger.info("[frontier-log] ▪︎ BROWSER_AGENT: Opening search result %s", result.get("title") or "Untitled result")
                     open_page_url(page, result["url"])
                     content = crawl_content_into_markdown(page, session_id)
                     result["page_excerpt"] = content[:MAX_PAGE_CONTEXT_CHARS]
 
                 except Error:
-                    logger.exception("Could not read a search result")
+                    logger.exception("[frontier-log] ✘ ERROR: BROWSER_AGENT: Could not read a search result")
 
                 finally:
                     page.close()
 
     except Error:
-        logger.exception("Chrome could not finish crawling. Using the search results already collected")
+        logger.exception("[frontier-log] ✘ ERROR: BROWSER_AGENT: Chrome could not finish crawling. Using the search results already collected")
 
     return results

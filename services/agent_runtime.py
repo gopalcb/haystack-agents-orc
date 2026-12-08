@@ -75,7 +75,6 @@ class SessionRuntime:
 
 def invoke_runtime(message: str, runtime_wrapper: RuntimeWrapper) -> RuntimeWrapper:
     try:
-        logger.info("[frontier-log] ▪︎ Hit invoke_runtime")
         if not runtime_wrapper:
             logger.error("[frontier-log] ✘ ERROR: Missing RuntimeWrapper")
             raise ValueError("RuntimeWrapper must be provided")
