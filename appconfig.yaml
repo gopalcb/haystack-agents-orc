@@ -42,7 +42,7 @@ cli_ui:
           - 'Off'
           - 'On'
           selected: true
-          running: false
+          running: true
         'GB Macbook Air :: Qwen3.5-9B-4bit':
           function: activate_model
           runner: local

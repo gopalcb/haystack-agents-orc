@@ -7,7 +7,7 @@ from unittest.mock import call, patch
 
 from botocore.exceptions import ClientError
 
-from services import logger as run_logger, silo_storage
+from app_logging import logger as run_logger, silo_storage
 
 
 class SiloStorageTest(unittest.TestCase):

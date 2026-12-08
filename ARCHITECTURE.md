@@ -11,11 +11,11 @@ Local Agents is a terminal application built with Haystack. The terminal manages
 
 ## Storage
 
-Each completed turn writes a JSON record under `.runtime/<session-id>/turns/`. The runtime keeps active conversation history in memory. Root `config.py` defines project paths and reads and updates `appconfig.yaml`. The `services` package exposes the modules in `logging/`.
+Each completed turn writes a JSON record under `.runtime/<session-id>/turns/`. The runtime keeps active conversation history in memory. Root `config.py` defines project paths and reads and updates `appconfig.yaml`. The `app_logging` package contains the application's log modules.
 
 ### Storage logger
 
-`logging/logger.py` supports standalone loggers with console and locked file handlers under `.runtime/<session-id>/logs/`. It attaches the interactive frontier handler from `logging/frontier_logging.py` to the CLI loggers.
+`app_logging/logger.py` supports standalone loggers with console and locked file handlers under `.runtime/<session-id>/logs/`. It attaches the interactive frontier handler from `app_logging/frontier_logging.py` to the CLI loggers.
 
 The silo can upload a selected completed log. `write_turn()` saves one record under the session’s `turns/` directory and uploads it. Both uploads use the `silo` section of `appconfig.yaml` and retain the local files.
 
@@ -43,10 +43,9 @@ Files in `chat-interface/terminal-ui/`.
 - `services/agent_runtime.py` runs chat turns, keeps conversation history, and saves completed turns.
 - `services/haystack_factory.py` builds the Haystack pipeline, configures model clients, and wires specialist routing.
 - `services/model_server_config.py` starts and verifies local MLX and LAN llama.cpp servers and stops managed local servers.
-- `services/__init__.py` exposes the application logging modules through `services`.
-- `logging/logger.py` configures session log handlers and Haystack logging.
-- `logging/frontier_logging.py` queues marked progress records for the terminal.
-- `logging/silo_storage.py` reads and writes archive objects and uploads selected session logs and turns.
+- `app_logging/logger.py` configures session log handlers and Haystack logging.
+- `app_logging/frontier_logging.py` queues marked progress records for the terminal.
+- `app_logging/silo_storage.py` reads and writes archive objects and uploads selected session logs and turns.
 
 ### Tools
 

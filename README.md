@@ -29,35 +29,4 @@ The installed Qwen 3.5 4B and 9B chat templates support Thinking Off and On. The
 
 ## Add a specialist profile
 
-Create `agents/<id>/agent.toml` with a routing `description`, a `context_files` list relative to that agent's directory, and a `tools` list of names from `PROFILE_TOOLS` in `services/haystack_factory.py`. The factory defaults to `Qwen3.5-4B-MLX-4bit` and 15 agent steps. Use `model_key` for the profile's fallback model or `max_agent_steps` to change the limit. A saved runner selection supplies the active API and model. Restart the CLI after changing profiles.
-
-Set `routable = false` for internal profiles. The SQLite profile uses `error_agent` to request one advisory diagnosis for a failed query. The advisor runs without tools and receives only failure metadata.
-
-Set `workflow = true` for a profile that delegates to its local `agent.py` workflow instead of using the default tool loop. The technical article writer uses this to enforce research before drafting.
-
-## Technical article writer
-
-Start `./chat`, choose a model through `/menus`, and enter a brief such as **Write a technical article about Python context managers for intermediate developers.**
-
-The web search agent builds a query, ranks the results, and sends the URLs to the crawler. It tries the optional DDGS integration, DuckDuckGo HTML, and the public Stack Exchange API in order. Include source URLs in the brief to send them directly to the crawler. The active model drafts the article using the readable pages. The CLI reports the saved path under `agents/tech-article-writer-agent/generated-articles/<article-folder>/article.md`. Each article has its own folder and ends with links to its crawled references.
-
-## Playwright agent
-
-In `./chat`, ask **Capture https://example.com/ and describe the screenshot.** The Playwright agent opens Chrome and saves the rendered HTML and full-page PNG. A private vision agent describes the saved image. [Playwright agent setup and examples](agents/playwright-agent/README.md)
-
-## Web crawler
-
-Add page URLs to `agents/web-search-agent/target_urls.yaml` under `target_urls`.
-
-```yaml
-target_urls:
-  - https://example.com/
-```
-
-Run the crawler from the repository root.
-
-```sh
-.venv/bin/python agents/web-search-agent/web_crawler.py
-```
-
-Each run with configured URLs creates a timestamped session under `agents/web-search-agent/web-data/`. The crawler saves one Markdown file per successful page, numbered by its position in the YAML list, and exits with status 1 if any page fails.
+Add a profile with an `id` and a routing `description` to `agents/agents.json`. Use `directory` if the folder under `agents/` differs from the profile ID. Put agent instructions in Markdown files under that folder's `documents/` or `skills/` directory. Profiles default to the active model route and 15 agent steps. Restart the CLI after changing profiles.

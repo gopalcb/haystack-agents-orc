@@ -16,7 +16,6 @@ AGENTS_DIR: Path = ROOT_DIR / "agents"
 DATA_DIR: Path = ROOT_DIR / "data"
 DOCS_DIR: Path = ROOT_DIR / "docs"
 SKILLS_DIR: Path = ROOT_DIR / "skills"
-STORAGE_DIR: Path = ROOT_DIR / "logging"
 TOOLS_DIR: Path = ROOT_DIR / "tools"
 
 APP_CONFIG_PATH = ROOT_DIR / "appconfig.yaml"
@@ -25,9 +24,6 @@ KEYS_PATH = ROOT_DIR / ".keys_for_local_use"
 
 def load_appconfig() -> dict:
     config = yaml.safe_load(APP_CONFIG_PATH.read_text(encoding="utf-8"))
-    if not isinstance(config, dict):
-        raise ValueError(f"Expected a mapping in {APP_CONFIG_PATH}")
-
     return config
 
 
@@ -35,6 +31,7 @@ def update_appconfig(changes: dict) -> None:
     """Replace the supplied top-level sections with one atomic write."""
     directory = os.open(APP_CONFIG_PATH.parent, os.O_RDONLY)
     pending = None
+
     try:
         fcntl.flock(directory, fcntl.LOCK_EX)
         config = load_appconfig()
@@ -74,7 +71,6 @@ def load_local_key(name: str) -> str | None:
 def resolve_config_key(value: str | None) -> str | None:
     if value and value.startswith("${") and value.endswith("}"):
         return load_local_key(value[2:-1])
-
     return value
 
 

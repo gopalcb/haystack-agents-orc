@@ -17,7 +17,7 @@ from rich.console import Console, RenderableType
 from rich.rule import Rule
 from rich.text import Text
 
-from services.frontier_logging import frontier_queue
+from app_logging.frontier_logging import frontier_queue
 
 
 def format_error(error: Exception, log_path: Path) -> Text:

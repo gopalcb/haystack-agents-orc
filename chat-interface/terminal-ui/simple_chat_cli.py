@@ -23,13 +23,13 @@ from rich.text import Text
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from app_logging.logger import CLI_LOGGER_NAMES, attach_cli_frontier_handler
 from components.chat_inputbox import CARET_REFRESH_INTERVAL, FRAME_BORDER_WIDTH, PROMPT_STYLE, ChatInputBox
 from components.output_display import OutputDisplay, format_error
 from components.spinner_component import SpinnerComponent
 from config import RUNTIME_DIR, load_appconfig, resolve_config_key
 from program_builder import MODEL_SETUP_REQUIRED, bind_menus, ensure_model_key, show_menus
 from services.agent_runtime import RuntimeWrapper, invoke_runtime
-from services.logger import CLI_LOGGER_NAMES, attach_cli_frontier_handler
 
 
 def get_active_route() -> dict[str, Any] | None:
