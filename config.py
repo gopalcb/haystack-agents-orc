@@ -3,8 +3,10 @@ import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-
 import yaml
+
+
+DEFAULT_MODEL_KEY = "Qwen3.5-4B-MLX-4bit"
 
 
 # Resolve the directory containing this config.py file

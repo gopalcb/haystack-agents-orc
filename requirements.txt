@@ -13,3 +13,5 @@ prompt-toolkit>=3,<4
 PyYAML
 requests
 rich
+trafilatura
+ddgs
